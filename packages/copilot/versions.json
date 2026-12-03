@@ -1,6 +1,6 @@
 {
-  "version": "1.0.109",
-  "sha256Linux_x64": "sha256-jqoc4SskRwLzLo7HE0dQ35XGTLea2A9nN/2T1U1wKQg=",
-  "sha256Linux_arm64": "sha256-/ukLQ7SXRTTI69qPSrdSeRYTeSqzjHgZ7I8ku/LBC98=",
-  "sha256Darwin_arm64": "sha256-0AVj1UgeiidbQfeO63HhmpAwmpCCVVdSk79V6XeMw3o="
+  "version": "1.0.120",
+  "sha256Linux_x64": "sha256-F3KzRT6J7+AjhXmSgrGO78zASIGra0ysbPNPxUVd4og=",
+  "sha256Linux_arm64": "sha256-YfNRNZOE87y/+Oe836yQmI7X1Pm8j318ogt5f1E9EE4=",
+  "sha256Darwin_arm64": "sha256-D//znYXN99dEvT+N3MQh3p51/oYllmUKQ7mM8TW91Gs="
 }
