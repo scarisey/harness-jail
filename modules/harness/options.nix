@@ -117,6 +117,27 @@ in {
       example = literalExpression "[443]";
     };
 
+    networkFilter.noProxy = mkOption {
+      type = types.listOf types.str;
+      default = ["localhost" "127.0.0.1" "::1"];
+      description = ''
+        Hosts that clients should reach directly, bypassing the allowlist
+        proxy. The value is exported as `NO_PROXY`/`no_proxy`.
+
+        Loopback is excluded by default so applications that use a local HTTP
+        service (for example a CLI talking to its own background service) keep
+        working. Because the sandbox has its own network namespace, a bypassed
+        loopback request reaches the sandbox's loopback, not the host's; host
+        services should listen on a non-loopback address or run inside the
+        sandbox.
+
+        Set this to `[]` to force loopback through the proxy. That makes
+        host-local services reachable (if `127.0.0.1` is allowlisted) but breaks
+        clients that require a loopback exclusion.
+      '';
+      example = literalExpression ''["localhost" "127.0.0.1" "::1"]'';
+    };
+
     readOnlyPaths = mkOption {
       type = types.listOf types.path;
       default = [];
