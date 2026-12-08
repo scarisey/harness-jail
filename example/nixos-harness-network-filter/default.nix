@@ -101,6 +101,13 @@ pkgs.testers.nixosTest {
           exit 1
         fi
 
+        # Only the proxy socket is mounted into the sandbox; the proxy
+        # configuration and logs stay on the host.
+        test "$(ls -A /run/harness-jail)" = "proxy.sock"
+        test ! -e /run/harness-jail/tinyproxy.conf
+        test ! -e /run/harness-jail/tinyproxy.log
+        test ! -e /run/harness-jail/bridge.log
+
         # The proxy relay must be a supervisor, not a background child of this
         # process: a bare `wait` here would otherwise block forever on socat.
         wait
