@@ -90,6 +90,7 @@
                 "[!ab]c.example.com"
               ];
               connectPorts = [443];
+              noProxy = ["localhost" "127.0.0.1" "::1"];
             };
           };
         })
@@ -105,6 +106,35 @@
       nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         harness-network-filter-glob = pkgs.runCommand "harness-network-filter-glob" {} ''
           diff -u ${expectedFilter} ${filterFile}
+          touch $out
+        '';
+        harness-network-filter-no-proxy = pkgs.runCommand "harness-network-filter-no-proxy" {} ''
+          test ${
+            pkgs.lib.escapeShellArg
+            (networkFilter.mk {
+              cfg = {
+                enableNetwork = true;
+                networkFilter = {
+                  patterns = ["example.com"];
+                  connectPorts = [443];
+                  noProxy = ["localhost" "127.0.0.1" "::1"];
+                };
+              };
+            }).proxyEnv.NO_PROXY
+          } = "localhost,127.0.0.1,::1"
+          test ${
+            pkgs.lib.escapeShellArg
+            (networkFilter.mk {
+              cfg = {
+                enableNetwork = true;
+                networkFilter = {
+                  patterns = ["example.com"];
+                  connectPorts = [443];
+                  noProxy = [];
+                };
+              };
+            }).proxyEnv.NO_PROXY
+          } = ""
           touch $out
         '';
         nixos-harness-network-filter = pkgs.callPackage ./example/nixos-harness-network-filter {inherit self;};
