@@ -102,6 +102,17 @@
         [ab]c.example.com
         [!ab]c.example.com
       '';
+      filterImpl = networkFilter.mk {
+        cfg = {
+          enableNetwork = true;
+          networkFilter = {
+            patterns = ["example.com"];
+            connectPorts = [443];
+            noProxy = [];
+          };
+        };
+      };
+      hostSetupFile = pkgs.writeText "harness-jail-host-setup" filterImpl.hostSetup;
     in
       nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         harness-network-filter-glob = pkgs.runCommand "harness-network-filter-glob" {} ''
@@ -135,6 +146,10 @@
               };
             }).proxyEnv.NO_PROXY
           } = ""
+          touch $out
+        '';
+        harness-network-filter-host-env = pkgs.runCommand "harness-network-filter-host-env" {} ''
+          tr '\n' ' ' < ${hostSetupFile} | grep -Eq 'env -i.*tinyproxy.*env -i.*socat'
           touch $out
         '';
         nixos-harness-network-filter = pkgs.callPackage ./example/nixos-harness-network-filter {inherit self;};
