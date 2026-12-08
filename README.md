@@ -295,7 +295,13 @@ host (for example `API.example.com`) is denied. Supported glob syntax:
 
 For example, `*.example.com` matches `api.example.com` and
 `deep.api.example.com`, but not `example.com` itself. List both patterns when
-you need both. Patterns must not contain whitespace or `#`.
+you need both. Patterns are limited to `A-Za-z0-9._-*?[]!` and 255 bytes; use
+punycode for internationalized names. The filter matches the name the client
+sends, not the resolved address, and a trailing dot is significant. Use the same
+spelling as the client (normally lowercase without a trailing dot).
+
+Because matching is on the requested name, an allowlisted name can resolve to a
+private or link-local address (DNS rebinding). Only allowlist names you trust.
 
 Only clients that honor the standard proxy environment variables can use the
 network. Applications that ignore them fail closed. QUIC/HTTP3 and other

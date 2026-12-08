@@ -89,7 +89,12 @@ in {
         lowercase; clients that send a mixed-case host are denied. Supported
         glob syntax: `*`, `?`, `[abc]`, and `[!abc]`. `*.example.com` matches
         subdomains but not `example.com` itself; list both when needed.
-        Patterns must not contain whitespace or `#`.
+        Patterns are limited to `A-Za-z0-9._-*?[]!` and 255 bytes; use punycode
+        for internationalized names.
+
+        The filter matches the name the client sends, not the resolved address,
+        and a trailing dot is significant. Use the same spelling as the client
+        (normally lowercase without a trailing dot).
 
         The sandbox is given no direct network route. Applications must honor
         the standard proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`,
