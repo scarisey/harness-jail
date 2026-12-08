@@ -315,6 +315,13 @@ reach at that address. Loopback is excluded from the proxy by default; if you
 set `networkFilter.noProxy = []` and allowlist `127.0.0.1`, every host-local
 port becomes reachable through the proxy.
 
+The host-side proxy listens on a random `127.x.y.z` address without
+authentication, so on a shared host any local user can connect to it. They
+cannot reach destinations outside the allowlist, but they can use it for the
+allowlisted destinations and for allowlisted host-local services. Run the
+harness under a dedicated account or VM, or restrict `127.0.0.0/8` access with
+firewall rules, if other local users are untrusted.
+
 `networkFilter.patterns` requires `enableNetwork = true`. An empty list disables
 filtering and restores normal `enableNetwork` behavior.
 
