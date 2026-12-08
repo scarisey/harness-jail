@@ -202,6 +202,14 @@
               touch $out
             ''
           else throw "network filter pattern validation did not reject invalid patterns";
+        harness-network-filter-loopback-only = pkgs.runCommand "harness-network-filter-loopback-only" {} ''
+          # The backend proxy must only bind a private loopback address and
+          # only accept local clients.
+          grep -q 'HARNESS_JAIL_PROXY_ADDR="127\.' ${hostSetupFile}
+          grep -q 'Listen $HARNESS_JAIL_PROXY_ADDR' ${hostSetupFile}
+          grep -q 'Allow 127\.0\.0\.1' ${hostSetupFile}
+          touch $out
+        '';
         nixos-harness-network-filter = pkgs.callPackage ./example/nixos-harness-network-filter {inherit self;};
         nixos-harness-one-shot = pkgs.callPackage ./example/nixos-harness-one-shot {inherit self;};
         nixos-headroom = pkgs.callPackage ./example/nixos-headroom {inherit self;};
