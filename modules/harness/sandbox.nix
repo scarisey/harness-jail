@@ -136,7 +136,7 @@ in {
 
       bwrap_args=(${escapeShellArgs prefixArgs})
       ${optionalString proxy.enabled ''
-        bwrap_args+=(--tmpfs /run --dir /run/harness-jail --ro-bind "$proxy_dir" /run/harness-jail)
+        bwrap_args+=(--tmpfs /run --dir /run/harness-jail --ro-bind "$proxy_dir/proxy.sock" /run/harness-jail/proxy.sock)
       ''}
       ${optionalString cfg.clearEnv ''
         # HOME comes after the prefix but before defaults and the env file.
