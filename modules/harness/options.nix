@@ -96,6 +96,10 @@ in {
         and a trailing dot is significant. Use the same spelling as the client
         (normally lowercase without a trailing dot).
 
+        The host-side proxy listens on a private loopback address without
+        authentication. On a shared host, other local users can use it to reach
+        allowlisted destinations.
+
         The sandbox is given no direct network route. Applications must honor
         the standard proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`,
         `ALL_PROXY`, and their lowercase variants). The wrapper sets these
