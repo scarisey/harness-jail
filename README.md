@@ -257,7 +257,6 @@ To allow only selected hosts, keep `enableNetwork = true` and set
     networkFilter.patterns = [
       "api.openai.com"
       "*.openai.com"
-      "127.0.0.1"
     ];
   };
 }
@@ -271,6 +270,15 @@ that endpoint. These values are applied after `environment` and
 proxy runs in the host network namespace and forwards only requests whose
 hostname matches the allowlist. Direct connections to external hosts and DNS
 queries from inside the sandbox are not available.
+
+`NO_PROXY`/`no_proxy` defaults to `localhost,127.0.0.1,::1`. This keeps
+applications that talk to their own local HTTP service working. Because the
+sandbox has its own network namespace, a bypassed loopback request stays inside
+the sandbox; it does **not** reach host loopback. Host services must listen on a
+non-loopback address (and have that address allowlisted) or run inside the
+sandbox. Set `networkFilter.noProxy = []` to force loopback through the proxy;
+that makes host-local services reachable when `127.0.0.1` is allowlisted, but
+breaks clients that require a loopback exclusion.
 
 Patterns match the request hostname only. They do not match the scheme, path,
 query, or port, so allowlisting a host permits plain HTTP to every port on that
@@ -296,9 +304,10 @@ to `networkFilter.connectPorts` (default `[443]`); tunnelling raw TCP to other
 ports is refused by the proxy. There is no TLS interception, so the sandbox
 still validates the real server certificate.
 
-Allowlisting a loopback or private address grants access to everything the
-harness user can reach at that address. For example, allowlisting `127.0.0.1`
-makes every host-local port reachable through the proxy.
+Allowlisting a private address grants access to everything the harness user can
+reach at that address. Loopback is excluded from the proxy by default; if you
+set `networkFilter.noProxy = []` and allowlist `127.0.0.1`, every host-local
+port becomes reachable through the proxy.
 
 `networkFilter.patterns` requires `enableNetwork = true`. An empty list disables
 filtering and restores normal `enableNetwork` behavior.
@@ -339,6 +348,7 @@ Available as `nixosModules.harness-jail`, `homeManagerModules.harness-jail`, and
 | `enableNetwork` | bool | `false` | Share the host network namespace, or enable the allowlist proxy when `networkFilter.patterns` is set. |
 | `networkFilter.patterns` | list of string | `[]` | Hostname allowlist globs, matched case-sensitively. Requires `enableNetwork = true`; empty disables filtering. |
 | `networkFilter.connectPorts` | list of port | `[443]` | Destination ports allowed for `CONNECT` (HTTPS). Must not be empty. |
+| `networkFilter.noProxy` | list of string | `["localhost" "127.0.0.1" "::1"]` | Hosts exported as `NO_PROXY`/`no_proxy`. Empty forces everything through the proxy. |
 | `readOnlyPaths` | list of path | `[]` | Host paths mounted read-only at the same path. |
 | `readWritePaths` | list of path | `[]` | Host paths mounted read-write at the same path. |
 | `clearEnv` | bool | `true` | Discard the host environment. |
@@ -586,7 +596,6 @@ In devenv, the project root is mounted read-write automatically.
       "api.openai.com"
       "*.openai.com"
       "api.anthropic.com"
-      "127.0.0.1"
     ];
   };
 }
@@ -598,6 +607,12 @@ workflow relies on non-HTTP protocols or a tool that ignores proxy environment
 variables, it will not work under filtering; use `enableNetwork = true` without
 patterns for unrestricted networking instead. `CONNECT` (HTTPS) is limited to
 `networkFilter.connectPorts`, which defaults to `[443]`.
+
+Loopback is excluded from the proxy by default, so a host-local service is not
+reachable this way. Run it inside the sandbox or bind it to a non-loopback
+address and allowlist that address. Alternatively, set
+`networkFilter.noProxy = []` and allowlist `127.0.0.1`; note that this breaks
+applications that rely on a loopback bypass for their own local service.
 
 ### Run a custom tool
 
@@ -704,6 +719,10 @@ If you use custom certificates, mount them with `readOnlyPaths` and set
 - Only HTTP and HTTPS are proxied. `CONNECT` is restricted to
   `networkFilter.connectPorts` (default `[443]`); SSH and raw TCP to other ports
   do not work while filtering is enabled.
+- Loopback is bypassed by default (`NO_PROXY` contains `localhost`,
+  `127.0.0.1`, and `::1`). A host-local service on `127.0.0.1` is not reachable:
+  run it inside the sandbox, bind it to a non-loopback address, or set
+  `networkFilter.noProxy = []` and allowlist `127.0.0.1`.
 
 ### The filtering proxy fails to start
 

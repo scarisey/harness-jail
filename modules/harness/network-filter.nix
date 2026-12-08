@@ -37,6 +37,13 @@
     else if any (c: elem c [" " "\t" "\n" "\r" "#"]) (stringToCharacters pattern)
     then throw "services.harness-jail.networkFilter.patterns entry '${pattern}' contains whitespace or '#'"
     else pattern;
+
+  validateNoProxyEntry = entry:
+    if entry == ""
+    then throw "services.harness-jail.networkFilter.noProxy must not contain empty strings"
+    else if any (c: elem c ["," " " "\t" "\n" "\r" "\v" "\f"]) (stringToCharacters entry)
+    then throw "services.harness-jail.networkFilter.noProxy entry '${entry}' contains a comma or whitespace"
+    else entry;
 in {
   mk = {cfg}: let
     connectPorts = unique cfg.networkFilter.connectPorts;
@@ -49,6 +56,7 @@ in {
       else cfg.networkFilter.patterns != [];
 
     patterns = map validatePattern cfg.networkFilter.patterns;
+    noProxy = map validateNoProxyEntry cfg.networkFilter.noProxy;
 
     filterFile =
       pkgs.writeText "harness-jail-network-filter"
@@ -62,8 +70,8 @@ in {
       http_proxy = "http://127.0.0.1:${toString localPort}";
       https_proxy = "http://127.0.0.1:${toString localPort}";
       all_proxy = "http://127.0.0.1:${toString localPort}";
-      NO_PROXY = "";
-      no_proxy = "";
+      NO_PROXY = concatStringsSep "," noProxy;
+      no_proxy = concatStringsSep "," noProxy;
     };
 
     # Starts a private tinyproxy in the host network namespace and exposes it

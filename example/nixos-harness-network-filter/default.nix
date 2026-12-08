@@ -74,6 +74,30 @@ pkgs.testers.nixosTest {
           echo "direct network access unexpectedly succeeded" >&2
           exit 1
         fi
+
+        # NO_PROXY defaults to loopback. A service started inside the sandbox
+        # must be reachable directly, without going through the host proxy.
+        ${pkgs.python3}/bin/python3 -m http.server 9000 \
+          --bind 127.0.0.1 --directory ${targetRoot} >/dev/null 2>&1 &
+        local_http_pid=$!
+        trap 'kill "$local_http_pid" 2>/dev/null || true' EXIT
+        for _ in {1..100}; do
+          if curl -fsS --max-time 1 http://127.0.0.1:9000/ >/dev/null 2>&1; then
+            break
+          fi
+          sleep 0.05
+        done
+        test "$(curl -fsS http://127.0.0.1:9000/)" = "allowed"
+        kill "$local_http_pid"
+        wait "$local_http_pid" 2>/dev/null || true
+        trap - EXIT
+
+        # Bypassing loopback must reach the sandbox namespace, not the host's
+        # 127.0.0.1:8000 server.
+        if curl -fsS --max-time 2 http://127.0.0.1:8000/ >/dev/null 2>&1; then
+          echo "host loopback unexpectedly reachable through NO_PROXY" >&2
+          exit 1
+        fi
       '';
       command = "network-filter-check";
       enableNetwork = true;
