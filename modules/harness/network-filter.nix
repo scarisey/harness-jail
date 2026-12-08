@@ -11,6 +11,7 @@
     makeBinPath
     optionalString
     stringToCharacters
+    stringLength
     unique
     ;
 
@@ -32,11 +33,24 @@
   # lowercase. A malformed pattern simply never matches, and FilterDefaultDeny
   # keeps that fail-closed.
 
+  # tinyproxy reads filter lines into a fixed buffer, so an overlong pattern
+  # would be silently truncated. Hostnames are at most 253 bytes; globs do not
+  # need more than 255.
+  maxPatternLength = 255;
+
+  isPatternChar = c:
+    (c >= "a" && c <= "z")
+    || (c >= "A" && c <= "Z")
+    || (c >= "0" && c <= "9")
+    || elem c ["-" "." "_" "*" "?" "[" "]" "!"];
+
   validatePattern = pattern:
     if pattern == ""
     then throw "services.harness-jail.networkFilter.patterns must not contain empty strings"
-    else if any (c: elem c [" " "\t" "\n" "\r" "#"]) (stringToCharacters pattern)
-    then throw "services.harness-jail.networkFilter.patterns entry '${pattern}' contains whitespace or '#'"
+    else if stringLength pattern > maxPatternLength
+    then throw "services.harness-jail.networkFilter.patterns entry '${pattern}' exceeds ${toString maxPatternLength} bytes"
+    else if any (c: !(isPatternChar c)) (stringToCharacters pattern)
+    then throw "services.harness-jail.networkFilter.patterns entry '${pattern}' contains characters outside A-Za-z0-9._-*?[]! (use punycode for internationalized names)"
     else pattern;
 
   validateNoProxyEntry = entry:

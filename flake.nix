@@ -113,6 +113,22 @@
         };
       };
       hostSetupFile = pkgs.writeText "harness-jail-host-setup" filterImpl.hostSetup;
+      patternRejected = pattern: let
+        result = builtins.tryEval ((networkFilter.mk {
+          cfg = {
+            enableNetwork = true;
+            networkFilter = {
+              patterns = [pattern];
+              connectPorts = [443];
+              noProxy = [];
+            };
+          };
+        }).filterFile);
+      in
+        !result.success;
+      verticalTab = builtins.fromJSON ''"\u000b"'';
+      formFeed = builtins.fromJSON ''"\u000c"'';
+      longPattern = pkgs.lib.concatStrings (pkgs.lib.genList (_: "a") 256);
     in
       nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
         harness-network-filter-glob = pkgs.runCommand "harness-network-filter-glob" {} ''
@@ -170,6 +186,22 @@
           ! grep -q 'LogLevel Notice' ${hostSetupFile}
           touch $out
         '';
+        harness-network-filter-pattern-validation =
+          if
+            patternRejected ""
+            && patternRejected "bad host"
+            && patternRejected "bad#host"
+            && patternRejected "bad:443"
+            && patternRejected verticalTab
+            && patternRejected formFeed
+            && patternRejected longPattern
+            && !(patternRejected "*.example.com")
+            && !(patternRejected "API.example.com")
+          then
+            pkgs.runCommand "harness-network-filter-pattern-validation" {} ''
+              touch $out
+            ''
+          else throw "network filter pattern validation did not reject invalid patterns";
         nixos-harness-network-filter = pkgs.callPackage ./example/nixos-harness-network-filter {inherit self;};
         nixos-harness-one-shot = pkgs.callPackage ./example/nixos-harness-one-shot {inherit self;};
         nixos-headroom = pkgs.callPackage ./example/nixos-headroom {inherit self;};
