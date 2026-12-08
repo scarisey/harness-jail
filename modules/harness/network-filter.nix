@@ -96,7 +96,10 @@ in {
       Allow 127.0.0.1
       LogFile "$HARNESS_JAIL_PROXY_DIR/tinyproxy.log"
       PidFile "$HARNESS_JAIL_PROXY_DIR/tinyproxy.pid"
-      LogLevel Notice
+      # Denied requests are logged at Notice, so a harness that repeatedly
+      # probes blocked hosts would grow this file without bound. Warning keeps
+      # startup and real errors while dropping per-request denials.
+      LogLevel Warning
       DisableViaHeader Yes
       Filter "${filterFile}"
       FilterType fnmatch
