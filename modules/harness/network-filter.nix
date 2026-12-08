@@ -145,18 +145,26 @@ in {
     '';
 
     cleanupDefinition = optionalString enabled ''
+      stop_proxy_process() {
+        pid="$1"
+        [ -n "$pid" ] || return 0
+
+        # The processes were started with setsid, so the PID is also the
+        # process-group ID and this also reaches forked children.
+        ${pkgs.coreutils}/bin/kill -TERM -- "-$pid" 2>/dev/null \
+          || ${pkgs.coreutils}/bin/kill -TERM "$pid" 2>/dev/null || true
+        ${pkgs.coreutils}/bin/sleep 0.2
+        ${pkgs.coreutils}/bin/kill -KILL -- "-$pid" 2>/dev/null \
+          || ${pkgs.coreutils}/bin/kill -KILL "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+      }
+
       proxy_cleanup() {
         status=$?
         trap - EXIT INT TERM
 
-        if [ -n "''${HARNESS_JAIL_PROXY_BRIDGE_PID:-}" ]; then
-          kill "$HARNESS_JAIL_PROXY_BRIDGE_PID" 2>/dev/null || true
-          wait "$HARNESS_JAIL_PROXY_BRIDGE_PID" 2>/dev/null || true
-        fi
-        if [ -n "''${HARNESS_JAIL_PROXY_PID:-}" ]; then
-          kill "$HARNESS_JAIL_PROXY_PID" 2>/dev/null || true
-          wait "$HARNESS_JAIL_PROXY_PID" 2>/dev/null || true
-        fi
+        stop_proxy_process "''${HARNESS_JAIL_PROXY_BRIDGE_PID:-}"
+        stop_proxy_process "''${HARNESS_JAIL_PROXY_PID:-}"
         if [ -n "''${HARNESS_JAIL_PROXY_DIR:-}" ]; then
           ${pkgs.coreutils}/bin/rm -rf "$HARNESS_JAIL_PROXY_DIR"
         fi
@@ -167,6 +175,11 @@ in {
 
     # Runs inside the sandbox. It exposes a normal TCP proxy endpoint on
     # loopback and relays it over the bind-mounted Unix socket.
+    #
+    # This is a supervisor rather than an `exec` wrapper: the relay must not be
+    # a child of the wrapped harness, otherwise a harness that calls bare
+    # `wait` would block until the relay exits (which is never, for a live
+    # proxy).
     relayScript = pkgs.writeShellScript "harness-jail-proxy-relay" ''
       set -eo pipefail
 
@@ -175,6 +188,21 @@ in {
         UNIX-CONNECT:/run/harness-jail/proxy.sock \
         </dev/null >/dev/null 2>&1 &
       relay_pid=$!
+
+      stop_relay() {
+        ${pkgs.coreutils}/bin/kill -TERM "$relay_pid" 2>/dev/null || true
+        ${pkgs.coreutils}/bin/sleep 0.2
+        ${pkgs.coreutils}/bin/kill -KILL "$relay_pid" 2>/dev/null || true
+        wait "$relay_pid" 2>/dev/null || true
+      }
+
+      relay_cleanup() {
+        status=$?
+        trap - EXIT
+        stop_relay
+        exit "$status"
+      }
+      trap relay_cleanup EXIT
 
       ready=0
       for _ in {1..100}; do
@@ -194,7 +222,24 @@ in {
         exit 1
       fi
 
-      exec "$@"
+      "$@" &
+      harness_pid=$!
+
+      # Forward termination to the harness, then keep waiting until it has
+      # actually exited so its exit status is preserved.
+      trap 'kill -TERM "$harness_pid" 2>/dev/null || true' TERM
+      trap 'kill -INT "$harness_pid" 2>/dev/null || true' INT
+
+      status=0
+      set +e
+      while :; do
+        wait "$harness_pid"
+        status=$?
+        kill -0 "$harness_pid" 2>/dev/null || break
+      done
+      set -e
+
+      exit "$status"
     '';
   in {
     inherit

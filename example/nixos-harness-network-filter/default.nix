@@ -18,6 +18,8 @@ pkgs.testers.nixosTest {
       cores = 2;
     };
 
+    environment.systemPackages = [pkgs.findutils pkgs.procps];
+
     users.users.alice = {
       isNormalUser = true;
       home = "/home/alice";
@@ -98,6 +100,10 @@ pkgs.testers.nixosTest {
           echo "host loopback unexpectedly reachable through NO_PROXY" >&2
           exit 1
         fi
+
+        # The proxy relay must be a supervisor, not a background child of this
+        # process: a bare `wait` here would otherwise block forever on socat.
+        wait
       '';
       command = "network-filter-check";
       enableNetwork = true;
@@ -112,5 +118,11 @@ pkgs.testers.nixosTest {
     machine.wait_for_open_port(8000)
     machine.wait_for_open_port(443)
     machine.succeed("su - alice -c 'harness'")
+
+    # Cleanup must remove the host-side proxy processes and their runtime
+    # directory once the harness exits.
+    machine.succeed("! pgrep -u alice -x tinyproxy")
+    machine.succeed("! pgrep -u alice -x socat")
+    machine.succeed("test -z \"$(find /tmp /run/user -maxdepth 2 -name 'harness-jail-proxy.*' 2>/dev/null)\"")
   '';
 }
