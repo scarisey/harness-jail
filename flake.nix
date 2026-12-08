@@ -163,6 +163,13 @@
           grep -q 'HTTP/1\.' ${filterImpl.relayScript}
           touch $out
         '';
+        harness-network-filter-loglevel = pkgs.runCommand "harness-network-filter-loglevel" {} ''
+          # Denied requests are logged at Notice; keep the log bounded by not
+          # logging them.
+          grep -q 'LogLevel Warning' ${hostSetupFile}
+          ! grep -q 'LogLevel Notice' ${hostSetupFile}
+          touch $out
+        '';
         nixos-harness-network-filter = pkgs.callPackage ./example/nixos-harness-network-filter {inherit self;};
         nixos-harness-one-shot = pkgs.callPackage ./example/nixos-harness-one-shot {inherit self;};
         nixos-headroom = pkgs.callPackage ./example/nixos-headroom {inherit self;};
