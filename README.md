@@ -727,10 +727,20 @@ If you use custom certificates, mount them with `readOnlyPaths` and set
 ### The filtering proxy fails to start
 
 The wrapper creates a private proxy directory under `${XDG_RUNTIME_DIR:-/tmp}`
-and removes it on exit. Check that this directory is writable by the user or
-service running the harness. If a previous run was killed with `SIGKILL`, a
-stale `harness-jail-proxy.*` directory may remain in `/tmp`; it is safe to
-remove.
+and removes it on exit, together with the host-side `tinyproxy` and `socat`
+processes. Check that this directory is writable by the user or service running
+the harness.
+
+A `SIGKILL` cannot be trapped, so it may leave host-side `tinyproxy`/`socat`
+processes and a stale `harness-jail-proxy.*` directory behind (under
+`${XDG_RUNTIME_DIR:-/tmp}`). They listen only on a private loopback address and
+a Unix socket in that directory. Remove them manually if needed:
+
+```bash
+pkill -u "$USER" -x tinyproxy
+pkill -u "$USER" -x socat
+rm -rf "${XDG_RUNTIME_DIR:-/tmp}"/harness-jail-proxy.*
+```
 
 ### The agent cannot see my files or credentials
 
