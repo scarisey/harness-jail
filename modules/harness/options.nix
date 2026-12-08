@@ -96,10 +96,25 @@ in {
         `ALL_PROXY`, and their lowercase variants). The wrapper sets these
         variables after `environment` and `environmentFile`, so they cannot be
         redirected. Applications that ignore them fail closed. Only HTTP and
-        HTTPS are proxied; SSH, raw TCP, and QUIC/HTTP3 are unavailable while
-        filtering is enabled.
+        HTTPS are proxied; QUIC/HTTP3 is unavailable. `CONNECT` is limited to
+        `networkFilter.connectPorts` (default `[443]`), so raw TCP tunnelling
+        to other ports is refused.
       '';
       example = literalExpression ''["api.openai.com" "*.openai.com"]'';
+    };
+
+    networkFilter.connectPorts = mkOption {
+      type = types.listOf types.port;
+      default = [443];
+      description = ''
+        Destination ports allowed for HTTP `CONNECT` requests (HTTPS). A
+        non-empty list is required; tinyproxy treats an empty list as "all
+        ports allowed", so filtering refuses to start with one.
+
+        This also bounds what an application can tunnel over `CONNECT` to an
+        allowlisted host. Plain HTTP proxying is not affected by this list.
+      '';
+      example = literalExpression "[443]";
     };
 
     readOnlyPaths = mkOption {

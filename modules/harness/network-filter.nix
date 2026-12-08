@@ -5,10 +5,12 @@
   inherit
     (lib)
     any
+    concatMapStringsSep
     concatStringsSep
     elem
     optionalString
     stringToCharacters
+    unique
     ;
 
   # Port used on the sandbox loopback and on the host's private proxy address.
@@ -37,9 +39,13 @@
     else pattern;
 in {
   mk = {cfg}: let
+    connectPorts = unique cfg.networkFilter.connectPorts;
+
     enabled =
       if cfg.networkFilter.patterns != [] && !cfg.enableNetwork
       then throw "services.harness-jail.networkFilter.patterns requires services.harness-jail.enableNetwork = true"
+      else if cfg.networkFilter.patterns != [] && connectPorts == []
+      then throw "services.harness-jail.networkFilter.connectPorts must not be empty: tinyproxy treats an empty list as allowing every CONNECT port"
       else cfg.networkFilter.patterns != [];
 
     patterns = map validatePattern cfg.networkFilter.patterns;
@@ -75,6 +81,7 @@ in {
       ${pkgs.coreutils}/bin/cat >"$HARNESS_JAIL_PROXY_DIR/tinyproxy.conf" <<EOF
       Port ${toString localPort}
       Listen $HARNESS_JAIL_PROXY_ADDR
+      ${concatMapStringsSep "\n      " (port: "ConnectPort ${toString port}") connectPorts}
       Timeout 3600
       MaxClients 100
       Allow 127.0.0.1

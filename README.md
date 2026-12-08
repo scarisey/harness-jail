@@ -273,10 +273,10 @@ hostname matches the allowlist. Direct connections to external hosts and DNS
 queries from inside the sandbox are not available.
 
 Patterns match the request hostname only. They do not match the scheme, path,
-query, or port, so allowlisting a host permits every port on that host. Matching
-is case-sensitive, so write patterns in lowercase; a client that sends a
-mixed-case host (for example `API.example.com`) is denied. Supported glob
-syntax:
+query, or port, so allowlisting a host permits plain HTTP to every port on that
+host; HTTPS `CONNECT` is limited by `networkFilter.connectPorts`. Matching is
+case-sensitive, so write patterns in lowercase; a client that sends a mixed-case
+host (for example `API.example.com`) is denied. Supported glob syntax:
 
 | Syntax | Matches |
 | --- | --- |
@@ -290,9 +290,10 @@ For example, `*.example.com` matches `api.example.com` and
 you need both. Patterns must not contain whitespace or `#`.
 
 Only clients that honor the standard proxy environment variables can use the
-network. Applications that ignore them fail closed. SSH, raw TCP, QUIC/HTTP3,
-and other non-HTTP protocols are not proxied and are unavailable while
-filtering. HTTPS uses `CONNECT`; there is no TLS interception, so the sandbox
+network. Applications that ignore them fail closed. QUIC/HTTP3 and other
+non-HTTP protocols are not proxied. HTTPS uses `CONNECT`, which is restricted
+to `networkFilter.connectPorts` (default `[443]`); tunnelling raw TCP to other
+ports is refused by the proxy. There is no TLS interception, so the sandbox
 still validates the real server certificate.
 
 Allowlisting a loopback or private address grants access to everything the
@@ -337,6 +338,7 @@ Available as `nixosModules.harness-jail`, `homeManagerModules.harness-jail`, and
 | `extraPackages` | list of package | common tools | Packages added to `PATH` inside the sandbox. |
 | `enableNetwork` | bool | `false` | Share the host network namespace, or enable the allowlist proxy when `networkFilter.patterns` is set. |
 | `networkFilter.patterns` | list of string | `[]` | Hostname allowlist globs, matched case-sensitively. Requires `enableNetwork = true`; empty disables filtering. |
+| `networkFilter.connectPorts` | list of port | `[443]` | Destination ports allowed for `CONNECT` (HTTPS). Must not be empty. |
 | `readOnlyPaths` | list of path | `[]` | Host paths mounted read-only at the same path. |
 | `readWritePaths` | list of path | `[]` | Host paths mounted read-write at the same path. |
 | `clearEnv` | bool | `true` | Discard the host environment. |
@@ -592,9 +594,10 @@ In devenv, the project root is mounted read-write automatically.
 
 The sandbox can reach only the listed hostnames, through the built-in proxy.
 Add every provider, package registry, and local service the harness needs. If a
-workflow relies on SSH, raw TCP, or a tool that ignores proxy environment
+workflow relies on non-HTTP protocols or a tool that ignores proxy environment
 variables, it will not work under filtering; use `enableNetwork = true` without
-patterns for unrestricted networking instead.
+patterns for unrestricted networking instead. `CONNECT` (HTTPS) is limited to
+`networkFilter.connectPorts`, which defaults to `[443]`.
 
 ### Run a custom tool
 
@@ -698,8 +701,9 @@ If you use custom certificates, mount them with `readOnlyPaths` and set
 - `*.example.com` does not match `example.com`; list both if needed.
 - Verify that the application honors `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`.
   From inside the sandbox, try `curl -v https://the-host/`.
-- Filtering only proxies HTTP and HTTPS. SSH, raw TCP, QUIC/HTTP3, and other
-  protocols do not work while filtering is enabled.
+- Only HTTP and HTTPS are proxied. `CONNECT` is restricted to
+  `networkFilter.connectPorts` (default `[443]`); SSH and raw TCP to other ports
+  do not work while filtering is enabled.
 
 ### The filtering proxy fails to start
 

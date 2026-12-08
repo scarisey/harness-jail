@@ -81,13 +81,16 @@
         (networkFilter.mk {
           cfg = {
             enableNetwork = true;
-            networkFilter.patterns = [
-              "example.com"
-              "*.example.com"
-              "q?.example.com"
-              "[ab]c.example.com"
-              "[!ab]c.example.com"
-            ];
+            networkFilter = {
+              patterns = [
+                "example.com"
+                "*.example.com"
+                "q?.example.com"
+                "[ab]c.example.com"
+                "[!ab]c.example.com"
+              ];
+              connectPorts = [443];
+            };
           };
         })
         .filterFile;

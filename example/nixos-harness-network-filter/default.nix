@@ -35,6 +35,16 @@ pkgs.testers.nixosTest {
       '';
     };
 
+    # Used to verify that CONNECT is limited to networkFilter.connectPorts.
+    # Plain HTTP inside the tunnel is enough; no TLS is needed here.
+    systemd.services.http-target-443 = {
+      wantedBy = ["multi-user.target"];
+      script = ''
+        exec ${pkgs.python3}/bin/python3 -m http.server 443 \
+          --bind 127.0.0.1 --directory ${targetRoot}
+      '';
+    };
+
     services.harness-jail = {
       enable = true;
       daemon = false;
@@ -48,6 +58,15 @@ pkgs.testers.nixosTest {
         # Matching is case-sensitive: the same host with different case is
         # not covered by the lowercase pattern.
         test "$(curl -sS -o /dev/null -w '%{http_code}' http://ALLOWED.test:8000/)" = "403"
+
+        # CONNECT is restricted to networkFilter.connectPorts (default 443).
+        test "$(curl --proxytunnel -fsS http://allowed.test:443/)" = "allowed"
+
+        if curl --proxytunnel -fsS http://allowed.test:8000/ >/dev/null 2>/tmp/connect-denied.err; then
+          echo "CONNECT to a port outside connectPorts unexpectedly succeeded" >&2
+          exit 1
+        fi
+        grep -q '403' /tmp/connect-denied.err
 
         # Without the proxy there is no route out of the sandbox, even to the
         # local server's address.
@@ -65,7 +84,9 @@ pkgs.testers.nixosTest {
   testScript = ''
     machine.start()
     machine.wait_for_unit("http-target.service")
+    machine.wait_for_unit("http-target-443.service")
     machine.wait_for_open_port(8000)
+    machine.wait_for_open_port(443)
     machine.succeed("su - alice -c 'harness'")
   '';
 }
