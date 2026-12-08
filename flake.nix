@@ -152,6 +152,17 @@
           tr '\n' ' ' < ${hostSetupFile} | grep -Eq 'env -i.*tinyproxy.*env -i.*socat'
           touch $out
         '';
+        harness-network-filter-readiness = pkgs.runCommand "harness-network-filter-readiness" {} ''
+          # Both readiness loops must probe the full chain with an HTTP request,
+          # not merely wait for a listening socket.
+          grep -q 'GET http://%s/ HTTP/1.1' ${hostSetupFile}
+          grep -q 'UNIX-CONNECT' ${hostSetupFile}
+          grep -q 'GET http://%s/ HTTP/1.1' ${filterImpl.relayScript}
+          grep -q 'TCP:127.0.0.1' ${filterImpl.relayScript}
+          grep -q 'HTTP/1\.' ${hostSetupFile}
+          grep -q 'HTTP/1\.' ${filterImpl.relayScript}
+          touch $out
+        '';
         nixos-harness-network-filter = pkgs.callPackage ./example/nixos-harness-network-filter {inherit self;};
         nixos-harness-one-shot = pkgs.callPackage ./example/nixos-harness-one-shot {inherit self;};
         nixos-headroom = pkgs.callPackage ./example/nixos-headroom {inherit self;};

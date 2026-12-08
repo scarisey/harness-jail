@@ -120,12 +120,29 @@ in {
         </dev/null >>"$HARNESS_JAIL_PROXY_DIR/bridge.log" 2>&1 &
       HARNESS_JAIL_PROXY_BRIDGE_PID=$!
 
+      # Readiness checks must exercise the whole path (Unix socket -> bridge ->
+      # tinyproxy), not just a listening socket: a bind mount or bridge that is
+      # broken would otherwise pass startup and fail later with a generic
+      # connection error. A request to a reserved name is expected to be denied,
+      # but any HTTP response proves tinyproxy handled it end to end.
+      readiness_host=harness-jail-readiness.invalid
       proxy_ready=0
       for _ in {1..100}; do
-        if [ -S "$HARNESS_JAIL_PROXY_DIR/proxy.sock" ] \
-          && ${pkgs.socat}/bin/socat -u OPEN:/dev/null TCP:"$HARNESS_JAIL_PROXY_ADDR:${toString localPort}" 2>/dev/null; then
-          proxy_ready=1
-          break
+        if [ -S "$HARNESS_JAIL_PROXY_DIR/proxy.sock" ]; then
+          response=$(
+            ${pkgs.coreutils}/bin/printf \
+              'GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' \
+              "$readiness_host" "$readiness_host" \
+              | ${pkgs.coreutils}/bin/timeout 1 \
+                ${pkgs.socat}/bin/socat - UNIX-CONNECT:"$HARNESS_JAIL_PROXY_DIR/proxy.sock" \
+                2>/dev/null || true
+          )
+          case "$response" in
+            *"HTTP/1."*)
+              proxy_ready=1
+              break
+              ;;
+          esac
         fi
         if ! kill -0 "$HARNESS_JAIL_PROXY_PID" 2>/dev/null; then
           break
@@ -204,12 +221,26 @@ in {
       }
       trap relay_cleanup EXIT
 
+      # As on the host side, verify the whole relay chain rather than just a
+      # listening TCP socket. Any HTTP response from tinyproxy (normally 403 for
+      # this reserved name) proves the relay reached the host proxy.
+      readiness_host=harness-jail-readiness.invalid
       ready=0
       for _ in {1..100}; do
-        if ${pkgs.bash}/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/${toString localPort}' 2>/dev/null; then
-          ready=1
-          break
-        fi
+        response=$(
+          ${pkgs.coreutils}/bin/printf \
+            'GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' \
+            "$readiness_host" "$readiness_host" \
+            | ${pkgs.coreutils}/bin/timeout 1 \
+              ${pkgs.socat}/bin/socat - TCP:127.0.0.1:${toString localPort} \
+              2>/dev/null || true
+        )
+        case "$response" in
+          *"HTTP/1."*)
+            ready=1
+            break
+            ;;
+        esac
         if ! kill -0 "$relay_pid" 2>/dev/null; then
           echo "harness-jail: proxy relay exited before becoming ready" >&2
           exit 1
