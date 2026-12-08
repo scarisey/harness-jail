@@ -8,6 +8,7 @@
     concatMapStringsSep
     concatStringsSep
     elem
+    makeBinPath
     optionalString
     stringToCharacters
     unique
@@ -103,11 +104,17 @@ in {
       FilterDefaultDeny Yes
       EOF
 
-      ${pkgs.tinyproxy}/bin/tinyproxy -d -c "$HARNESS_JAIL_PROXY_DIR/tinyproxy.conf" \
+      ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/env -i \
+        PATH=${makeBinPath [pkgs.coreutils pkgs.tinyproxy pkgs.socat]} \
+        TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
+        ${pkgs.tinyproxy}/bin/tinyproxy -d -c "$HARNESS_JAIL_PROXY_DIR/tinyproxy.conf" \
         >>"$HARNESS_JAIL_PROXY_DIR/tinyproxy.log" 2>&1 &
       HARNESS_JAIL_PROXY_PID=$!
 
-      ${pkgs.socat}/bin/socat \
+      ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/env -i \
+        PATH=${makeBinPath [pkgs.coreutils pkgs.tinyproxy pkgs.socat]} \
+        TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
+        ${pkgs.socat}/bin/socat \
         UNIX-LISTEN:"$HARNESS_JAIL_PROXY_DIR/proxy.sock",fork,mode=0600 \
         TCP:"$HARNESS_JAIL_PROXY_ADDR:${toString localPort}" \
         </dev/null >>"$HARNESS_JAIL_PROXY_DIR/bridge.log" 2>&1 &
