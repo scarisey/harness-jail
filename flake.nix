@@ -211,6 +211,7 @@
           touch $out
         '';
         nixos-harness-network-filter = pkgs.callPackage ./example/nixos-harness-network-filter {inherit self;};
+        nixos-harness-network-filter-opencode = pkgs.callPackage ./example/nixos-harness-network-filter-opencode {inherit self;};
         nixos-harness-one-shot = pkgs.callPackage ./example/nixos-harness-one-shot {inherit self;};
         nixos-headroom = pkgs.callPackage ./example/nixos-headroom {inherit self;};
         nixos-opencode-litellm = pkgs.callPackage ./example/nixos-opencode-litellm {inherit self;};
