@@ -678,6 +678,7 @@ The [`example/`](./example) directory contains complete, runnable setups:
 | [`devenv-opencode-litellm`](./example/devenv-opencode-litellm) | opencode plus LiteLLM and PostgreSQL in devenv. |
 | [`home-manager-opencode-litellm`](./example/home-manager-opencode-litellm) | Home Manager harness and LiteLLM user services, with a NixOS test. |
 | [`nixos-harness-network-filter`](./example/nixos-harness-network-filter) | NixOS VM test for allowlisted HTTP access, denied hosts, and fail-closed direct connections. |
+| [`nixos-harness-network-filter-opencode`](./example/nixos-harness-network-filter-opencode) | NixOS VM test running the real opencode through the allowlist proxy against a host-local OpenAI-compatible service. |
 | [`nixos-harness-one-shot`](./example/nixos-harness-one-shot) | NixOS wrapper with `daemon = false`. |
 | [`nixos-headroom`](./example/nixos-headroom) | Headroom service and liveness check. |
 | [`nixos-opencode-litellm`](./example/nixos-opencode-litellm) | NixOS opencode plus LiteLLM and PostgreSQL, with a NixOS test. |
