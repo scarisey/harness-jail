@@ -7,17 +7,6 @@ in {
   services.harness-jail = {
     enable = mkEnableOption "Activate LLM harness sandboxing.";
 
-    daemon = mkOption {
-      type = types.bool;
-      default = true;
-      description = ''
-        Whether the harness runs as a long-lived systemd service. When false,
-        no systemd unit is created and the harness is only available through
-        the wrapper. Ignored by the devenv module, which never starts a
-        service.
-      '';
-    };
-
     wrapperName = mkOption {
       type = types.strMatching "[A-Za-z0-9][A-Za-z0-9._-]*";
       default = "harness";
@@ -56,6 +45,8 @@ in {
       defaultText = literalExpression "[ bashNonInteractive coreutils gnugrep gnused gawk findutils diffutils gnutar gzip which git curl ripgrep ]";
       description = ''
         Tools made available on PATH inside the sandbox (from the read-only Nix store).
+        The devenv module adds `nix` and `devenv` automatically so that
+        `devenv shell` can be run inside the sandbox.
         /bin/sh and /usr/bin/env are provided as symlinks to Nix store binaries.
         No setuid binaries (sudo, su) or host /usr, /bin, /etc contents are exposed.
       '';
@@ -188,6 +179,7 @@ in {
         Dedicated persistent home directory for the sandboxed executable.
         When null, the wrapper uses a per-user state directory at runtime
         (`''${XDG_STATE_HOME:-$HOME/.local/state}/harness-jail`).
+        An explicit project-local directory is recommended in devenv.
       '';
     };
   };
