@@ -60,6 +60,10 @@ in {
       ++ flagValue "--tmpfs" "/tmp"
       ++ flagValue "--cap-drop" "ALL"
       ++ bindSame "--ro-bind" "/nix/store"
+      # Lets nested `devenv shell` talk to the host Nix daemon. The socket
+      # directory is read-only; the client only connects to the socket.
+      ++ bindSame "--ro-bind-try" "/nix/var/nix/daemon-socket"
+      ++ bindSame "--ro-bind-try" "/etc/nix/nix.conf"
       ++ bindSame "--ro-bind-try" "/etc/resolv.conf"
       ++ bindSame "--ro-bind-try" "/etc/hosts"
       ++ bindSame "--ro-bind-try" "/etc/nsswitch.conf"
