@@ -110,6 +110,7 @@ in {
     envFlags =
       optionalString cfg.clearEnv " -i"
       + optionalString (!staticHome) " HARNESS_JAIL_HOME=\"$HARNESS_JAIL_HOME\""
+      + " HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS=\"\${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}\""
       + optionalString proxy.enabled " HARNESS_JAIL_PROXY_DIR=\"$HARNESS_JAIL_PROXY_DIR\"";
 
     # Sourcing the env file here (rather than in the outer script) lets the
@@ -123,12 +124,14 @@ in {
         else ''"$HARNESS_JAIL_HOME"''
       }
       unset HARNESS_JAIL_HOME
+      runtime_rw_paths="''${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}"
+      unset HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS
       ${optionalString proxy.enabled ''
         proxy_dir=$HARNESS_JAIL_PROXY_DIR
         unset HARNESS_JAIL_PROXY_DIR
       ''}
       # Keep internal paths out of reach of environmentFile.
-      readonly sandbox_home${optionalString proxy.enabled " proxy_dir"}
+      readonly sandbox_home${optionalString proxy.enabled " proxy_dir"} runtime_rw_paths
 
       ${optionalString (cfg.environmentFile != null) ''
         set -a
@@ -142,6 +145,17 @@ in {
       ${optionalString proxy.enabled ''
         bwrap_args+=(--tmpfs /run --dir /run/harness-jail --ro-bind "$proxy_dir/proxy.sock" /run/harness-jail/proxy.sock)
       ''}
+      # Optional runtime-provided read-write paths, colon-separated. Used by
+      # the root development shell to mount the checkout without baking an
+      # absolute path into the flake.
+      if [ -n "$runtime_rw_paths" ]; then
+        IFS=: read -r -a runtime_rw_array <<< "$runtime_rw_paths"
+        for runtime_rw_path in "''${runtime_rw_array[@]}"; do
+          if [ -d "$runtime_rw_path" ]; then
+            bwrap_args+=(--bind "$runtime_rw_path" "$runtime_rw_path")
+          fi
+        done
+      fi
       ${optionalString cfg.clearEnv ''
         # HOME comes after the prefix but before defaults and the env file.
         bwrap_args+=(--setenv HOME "$sandbox_home")

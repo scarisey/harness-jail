@@ -1,0 +1,34 @@
+# {{ project_name }}
+
+A devenv project with [harness-jail](https://github.com/scarisey/harness-jail)
+and [opencode](https://github.com/anomalyco/opencode).
+
+## Enter the shell
+
+```sh
+devenv shell
+```
+
+The shell installs the bubblewrapped `harness` wrapper and `opencode`. Run it
+from the project root:
+
+```sh
+harness --version
+harness
+```
+
+Inside the sandbox, `nix` and `devenv` are available, so the agent can evaluate
+the project with:
+
+```sh
+devenv shell -- <command>
+```
+
+The persistent sandbox home lives in `.home`. The project root is mounted
+read-write automatically.
+
+## Structure
+
+- `devenv.yaml` — devenv inputs, including harness-jail and opencode.
+- `devenv.nix` — imports the harness-jail module and configures the sandbox.
+- `.home/` — persistent home directory mounted into the sandbox.

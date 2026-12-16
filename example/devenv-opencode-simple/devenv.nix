@@ -1,11 +1,7 @@
 {
-  inputs,
   pkgs,
   ...
 }: {
-  overlays = [
-    inputs.opencode.overlays.default
-  ];
   packages = with pkgs; [
     opencode
   ];

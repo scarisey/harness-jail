@@ -17,174 +17,21 @@
           pkgs = import nixpkgs {inherit system;};
         });
   in {
-    devShells = forAllSystems ({pkgs, ...}: {
-      updateShell = pkgs.mkShell {
-        packages = [
-          pkgs.curl
-          pkgs.jq
-          pkgs.nix
-          pkgs.nodejs_latest
-          pkgs.python3
-          pkgs.uv
-        ];
-        shellHook = ''
-          echo "Launch update commands here."
-          find . -name 'update.sh' -print
-        '';
-        NIX_SHELL_PRESERVE_ENVIRONMENT = ["HOME"];
-      };
-    });
+    devShells = forAllSystems (args: import ./nix/devshells.nix args);
 
     packages = forAllSystems ({pkgs, ...}: {
-      copilot = pkgs.callPackage ./packages/copilot {};
+      copilot = pkgs.callPackage ./nix/packages/copilot {};
     });
 
-    checks = forAllSystems ({pkgs, ...}: let
-      networkFilter = import ./modules/harness/network-filter.nix {
-        inherit (pkgs) lib pkgs;
-      };
-      filterFile =
-        (networkFilter.mk {
-          cfg = {
-            enableNetwork = true;
-            networkFilter = {
-              patterns = [
-                "example.com"
-                "*.example.com"
-                "q?.example.com"
-                "[ab]c.example.com"
-                "[!ab]c.example.com"
-              ];
-              connectPorts = [443];
-              noProxy = ["localhost" "127.0.0.1" "::1"];
-            };
-          };
-        })
-        .filterFile;
-      expectedFilter = pkgs.writeText "harness-jail-network-filter-expected" ''
-        example.com
-        *.example.com
-        q?.example.com
-        [ab]c.example.com
-        [!ab]c.example.com
-      '';
-      filterImpl = networkFilter.mk {
-        cfg = {
-          enableNetwork = true;
-          networkFilter = {
-            patterns = ["example.com"];
-            connectPorts = [443];
-            noProxy = [];
-          };
-        };
-      };
-      hostSetupFile = pkgs.writeText "harness-jail-host-setup" filterImpl.hostSetup;
-      patternRejected = pattern: let
-        result = builtins.tryEval ((networkFilter.mk {
-          cfg = {
-            enableNetwork = true;
-            networkFilter = {
-              patterns = [pattern];
-              connectPorts = [443];
-              noProxy = [];
-            };
-          };
-        }).filterFile);
-      in
-        !result.success;
-      verticalTab = builtins.fromJSON ''"\u000b"'';
-      formFeed = builtins.fromJSON ''"\u000c"'';
-      longPattern = pkgs.lib.concatStrings (pkgs.lib.genList (_: "a") 256);
-    in
-      nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-        harness-network-filter-glob = pkgs.runCommand "harness-network-filter-glob" {} ''
-          diff -u ${expectedFilter} ${filterFile}
-          touch $out
-        '';
-        harness-network-filter-no-proxy = pkgs.runCommand "harness-network-filter-no-proxy" {} ''
-          test ${
-            pkgs.lib.escapeShellArg
-            (networkFilter.mk {
-              cfg = {
-                enableNetwork = true;
-                networkFilter = {
-                  patterns = ["example.com"];
-                  connectPorts = [443];
-                  noProxy = ["localhost" "127.0.0.1" "::1"];
-                };
-              };
-            }).proxyEnv.NO_PROXY
-          } = "localhost,127.0.0.1,::1"
-          test ${
-            pkgs.lib.escapeShellArg
-            (networkFilter.mk {
-              cfg = {
-                enableNetwork = true;
-                networkFilter = {
-                  patterns = ["example.com"];
-                  connectPorts = [443];
-                  noProxy = [];
-                };
-              };
-            }).proxyEnv.NO_PROXY
-          } = ""
-          touch $out
-        '';
-        harness-network-filter-host-env = pkgs.runCommand "harness-network-filter-host-env" {} ''
-          tr '\n' ' ' < ${hostSetupFile} | grep -Eq 'env -i.*tinyproxy.*env -i.*socat'
-          touch $out
-        '';
-        harness-network-filter-readiness = pkgs.runCommand "harness-network-filter-readiness" {} ''
-          # Both readiness loops must probe the full chain with an HTTP request,
-          # not merely wait for a listening socket.
-          grep -q 'GET http://%s/ HTTP/1.1' ${hostSetupFile}
-          grep -q 'UNIX-CONNECT' ${hostSetupFile}
-          grep -q 'GET http://%s/ HTTP/1.1' ${filterImpl.relayScript}
-          grep -q 'TCP:127.0.0.1' ${filterImpl.relayScript}
-          grep -q 'HTTP/1\.' ${hostSetupFile}
-          grep -q 'HTTP/1\.' ${filterImpl.relayScript}
-          touch $out
-        '';
-        harness-network-filter-loglevel = pkgs.runCommand "harness-network-filter-loglevel" {} ''
-          # Denied requests are logged at Notice; keep the log bounded by not
-          # logging them.
-          grep -q 'LogLevel Warning' ${hostSetupFile}
-          ! grep -q 'LogLevel Notice' ${hostSetupFile}
-          touch $out
-        '';
-        harness-network-filter-pattern-validation =
-          if
-            patternRejected ""
-            && patternRejected "bad host"
-            && patternRejected "bad#host"
-            && patternRejected "bad:443"
-            && patternRejected verticalTab
-            && patternRejected formFeed
-            && patternRejected longPattern
-            && !(patternRejected "*.example.com")
-            && !(patternRejected "API.example.com")
-          then
-            pkgs.runCommand "harness-network-filter-pattern-validation" {} ''
-              touch $out
-            ''
-          else throw "network filter pattern validation did not reject invalid patterns";
-        harness-network-filter-loopback-only = pkgs.runCommand "harness-network-filter-loopback-only" {} ''
-          # The backend proxy must only bind a private loopback address and
-          # only accept local clients.
-          grep -q 'HARNESS_JAIL_PROXY_ADDR="127\.' ${hostSetupFile}
-          grep -q 'Listen $HARNESS_JAIL_PROXY_ADDR' ${hostSetupFile}
-          grep -q 'Allow 127\.0\.0\.1' ${hostSetupFile}
-          touch $out
-        '';
-      });
+    checks = forAllSystems (args: import ./nix/checks.nix args);
 
     overlays.default = final: prev:
       nixpkgs.lib.optionalAttrs (builtins.elem prev.stdenv.hostPlatform.system supportedSystems) {
-        copilot = final.callPackage ./packages/copilot {};
+        copilot = final.callPackage ./nix/packages/copilot {};
       };
 
     devenvModules = {
-      harness-jail = ./modules/harness/devenv.nix;
+      harness-jail = ./nix/modules/harness/devenv.nix;
     };
 
     formatter = forAllSystems ({pkgs, ...}: pkgs.alejandra);

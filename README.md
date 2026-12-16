@@ -11,6 +11,7 @@ network access you allow.
 - [What it does](#what-it-does)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
+- [Copier template](#copier-template)
 - [How the sandbox works](#how-the-sandbox-works)
 - [Using `devenv shell` inside the sandbox](#using-devenv-shell-inside-the-sandbox)
 - [Module reference](#module-reference)
@@ -99,6 +100,34 @@ devenv shell -- harness --version
 
 The devenv harness module never starts a service; it only installs the wrapper as
 a devenv script.
+
+## Copier template
+
+The [`templates/devenv-opencode`](./templates/devenv-opencode) template creates
+a devenv project with `opencode` and `harness-jail`.
+
+Generate a project with [Copier](https://copier.readthedocs.io/):
+
+```sh
+copier copy --subdirectory templates/devenv-opencode gh:scarisey/harness-jail my-agent
+# or, from a local checkout:
+copier copy templates/devenv-opencode my-agent
+
+cd my-agent
+devenv shell -- harness --version
+```
+
+The template asks for the project name and optional override for the `opencode`
+devenv input URL. `harness-jail` is always taken from
+`github:scarisey/harness-jail`. It creates:
+
+- `devenv.yaml` — devenv inputs for `harness-jail` and `opencode`;
+- `devenv.nix` — imports `harness-jail` and configures the sandbox for
+  `opencode`;
+- `.home/.gitkeep` — the persistent sandbox home directory.
+
+Commit the generated `devenv.lock` after the first `devenv shell` to pin the
+inputs.
 
 ## How the sandbox works
 
@@ -500,7 +529,7 @@ The [`example/`](./example) directory contains complete setups:
 | Example | Demonstrates |
 | --- | --- |
 | [`devenv-copilot`](./example/devenv-copilot) | Copilot CLI with a secret env file stored outside the project root and the project mounted read-write. |
-| [`devenv-opencode-simple`](./example/devenv-opencode-simple) | Minimal opencode setup. |
+| [`devenv-opencode-simple`](./example/devenv-opencode-simple) | Minimal opencode setup with `devenv shell`. |
 
 The `devenv-copilot` example reads its secret from SecretSpec, which can ask for
 the value on the first `devenv shell` prompt. Keeping the secret outside the
@@ -595,7 +624,22 @@ sandbox module is Linux-only.
 
 ## Development
 
+On Linux, enter the default development shell with:
+
 ```sh
+nix develop
+```
+
+It provides `opencode` inside the bubblewrapped `harness` wrapper, plus
+development tools (`nix`, `devenv`, `bubblewrap`, `copier`, `alejandra`, `git`,
+`curl`, and `jq`). The repository is mounted read-write in the sandbox; the
+sandbox home uses the default per-user state directory
+(`~/.local/state/harness-jail`).
+
+```sh
+# Run the sandboxed agent against this repository
+harness
+
 # Evaluate and run the static checks
 NIXPKGS_ALLOW_UNFREE=1 nix flake check --impure
 
@@ -604,7 +648,7 @@ NIXPKGS_ALLOW_UNFREE=1 nix build --impure .#copilot
 
 # Update package versions
 nix develop .#updateShell
-./packages/copilot/update.sh
+./nix/packages/copilot/update.sh
 
 # Format Nix sources
 nix fmt
