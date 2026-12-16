@@ -5,9 +5,6 @@ inputs:
   harness-flake:
     url: ../../.
     flake: true
-  opencode:
-    url: github:anomalyco/opencode
-    flake: true
 # allow_unfree: true
 
 # If you're not willing to allow unsupported packages:
@@ -19,4 +16,4 @@ inputs:
 
 # If you have more than one devenv you can merge them
 imports:
- - ../../modules/harness
+ - ../../nix/modules/harness

@@ -20,4 +20,4 @@ secretspec:
 
 # If you have more than one devenv you can merge them
 imports:
- - ../../modules/harness
+ - ../../nix/modules/harness

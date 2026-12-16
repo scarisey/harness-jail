@@ -4,5 +4,5 @@ set -euo pipefail
 
 RUNDIR=$(cd "$(dirname "$0")" && pwd)
 
-cd "$RUNDIR/packages/copilot"
+cd "$RUNDIR/nix/packages/copilot"
 ./update.sh
