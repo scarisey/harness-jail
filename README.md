@@ -1,20 +1,19 @@
 # harness-jail
 
-Run LLM coding agents and supporting proxies inside a small, declarative
-[Bubblewrap](https://github.com/containers/bubblewrap) sandbox.
+Run LLM coding agents inside a small, declarative
+[Bubblewrap](https://github.com/containers/bubblewrap) sandbox, integrated with
+[devenv](https://devenv.sh).
 
-The flake provides reusable modules for **NixOS**, **Home Manager**, and
-**devenv**, plus packages for a few common tools. You bring the CLI — Copilot,
-opencode, or anything else — and the module builds a wrapper that runs it in a
-jail with only the files, environment, and network access you allow.
+You bring the CLI — Copilot, opencode, or anything else — and the devenv module
+builds a wrapper that runs it in a jail with only the files, environment, and
+network access you allow.
 
 - [What it does](#what-it-does)
 - [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [How the sandbox works](#how-the-sandbox-works)
+- [Using `devenv shell` inside the sandbox](#using-devenv-shell-inside-the-sandbox)
 - [Module reference](#module-reference)
-- [Headroom proxy](#headroom-proxy)
-- [LiteLLM proxy](#litellm-proxy)
 - [Packages and overlay](#packages-and-overlay)
 - [Recipes](#recipes)
 - [Examples](#examples)
@@ -25,10 +24,8 @@ jail with only the files, environment, and network access you allow.
 
 | Piece | What it gives you |
 | --- | --- |
-| `harness-jail` module | Wraps any CLI in a Bubblewrap sandbox. Installs a `harness` command and optionally runs the sandboxed command as a systemd service. |
-| `headroom` module | Runs the [Headroom](https://github.com/headroomlabs-ai/headroom) context-optimization proxy, sandboxed, as a service. |
-| `litellm` module | Runs the [LiteLLM](https://github.com/BerriAI/litellm) proxy with a Nix-configured JSON config, sandboxed, as a service. |
-| Packages | `copilot` (GitHub Copilot CLI), `headroom`, and `litellm`. |
+| `harness-jail` module | Wraps any CLI in a Bubblewrap sandbox. Installs a `harness` command as a devenv script. |
+| `copilot` package | GitHub Copilot CLI, available through the flake or the overlay. |
 
 By default the sandbox:
 
@@ -36,92 +33,23 @@ By default the sandbox:
 - exposes no host home directory and no host credentials;
 - sees the Nix store read-only and a throwaway `/tmp`;
 - has no network access;
-- has a dedicated, persistent `homeDir` bind-mounted read-write.
+- has a dedicated, persistent `homeDir` bind-mounted read-write;
+- has read-only access to the host Nix daemon socket and `nix.conf`;
+- includes `nix` and `devenv` so `devenv shell` can run inside the sandbox.
 
 Network access and extra host paths are opt-in.
 
 ## Requirements
 
-- Linux. The sandbox modules rely on Bubblewrap, which is Linux-only.
+- Linux. The sandbox relies on Bubblewrap, which is Linux-only.
 - Nix with flakes enabled.
-- NixOS, Home Manager, or devenv, depending on which module you use.
+- devenv.
+- A running Nix daemon if you want to use `devenv shell` inside the sandbox.
 - Bubblewrap itself is added automatically; you do not need to install it.
-
-Copilot and Headroom are declared for Linux and Apple Silicon macOS, but only
-Linux is tested. LiteLLM is Linux-only, and the sandbox modules are intended
-for Linux.
 
 ## Quick start
 
 ### 1. Add the flake input
-
-```nix
-{
-  inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    harness-jail.url = "github:scarisey/harness-jail";
-  };
-}
-```
-
-### 2. NixOS
-
-Import the module and enable the overlay if you want `pkgs.copilot`,
-`pkgs.headroom`, or `pkgs.litellm`:
-
-```nix
-{
-  outputs = { nixpkgs, harness-jail, ... }: {
-    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
-      system = "x86_64-linux";
-      modules = [
-        harness-jail.nixosModules.harness-jail
-        ({ pkgs, ... }: {
-          nixpkgs.overlays = [ harness-jail.overlays.default ];
-
-          services.harness-jail = {
-            enable = true;
-            package = pkgs.copilot;
-            command = "copilot";
-            enableNetwork = true;
-            args = [ "--yolo" ];
-          };
-        })
-      ];
-    };
-  };
-}
-```
-
-After `nixos-rebuild switch`, run `harness --version`. A systemd service named
-`harness-jail` also runs the sandboxed command at boot. To install only the
-wrapper, set `daemon = false`.
-
-### 3. Home Manager
-
-```nix
-{
-  home-manager.users.me = { pkgs, ... }: {
-    imports = [ harness-jail.homeManagerModules.harness-jail ];
-
-    nixpkgs.overlays = [ harness-jail.overlays.default ];
-
-    services.harness-jail = {
-      enable = true;
-      package = pkgs.copilot;
-      command = "copilot";
-      enableNetwork = true;
-    };
-  };
-}
-```
-
-The wrapper is installed in `home.packages`, and the sandboxed command runs as a
-systemd user service at login. If Home Manager is used as a NixOS module, set
-`nixpkgs.overlays = [ harness-jail.overlays.default ];` in the NixOS
-configuration so that `pkgs.copilot` is available.
-
-### 4. devenv
 
 Add the input to `devenv.yaml`:
 
@@ -133,6 +61,8 @@ inputs:
     url: github:scarisey/harness-jail
     flake: true
 ```
+
+### 2. Configure your project
 
 Import the module and configure it in `devenv.nix`:
 
@@ -172,46 +102,35 @@ a devenv script.
 
 ## How the sandbox works
 
-### Wrapper and daemon
+### Wrapper
 
-The harness module always builds a wrapper named `harness` (configurable with
-`wrapperName`). Arguments passed to `harness` are forwarded to the configured
-`command` after any `services.harness-jail.args`.
+The module builds a wrapper named `harness` (configurable with `wrapperName`).
+Arguments passed to `harness` are forwarded to the configured `command` after
+any `services.harness-jail.args`.
 
-With NixOS and Home Manager, `daemon = true` (the default) additionally creates
-a systemd unit that runs the same sandboxed command:
-
-| Platform | Unit | Runs as | Starts at |
-| --- | --- | --- | --- |
-| NixOS | `systemd.services.harness-jail` | `harness-jail` system user | Boot |
-| Home Manager | `systemd.user.services.harness-jail` | Your user | Login |
-
-Set `daemon = false` to skip the unit and keep only the wrapper.
+The wrapper is installed as a devenv script. It sources `environmentFile`
+outside Bubblewrap, prepares the Nix access paths, and starts the sandboxed
+command.
 
 ### Home directory and state
 
 `homeDir` is bind-mounted read-write at the same path inside the sandbox. When
 the environment is cleared, `HOME` is set to this directory, so application
-state stored there persists between runs.
+state stored there persists between runs. In devenv it defaults to
+`~/.local/state/harness-jail`, but setting an explicit project-local directory
+is recommended.
 
-| Platform | Default `homeDir` |
-| --- | --- |
-| NixOS wrapper | `~/.local/state/harness-jail` (per invoking user) |
-| NixOS daemon | `/var/lib/harness-jail` |
-| Home Manager | `~/.local/state/harness-jail` |
-| devenv | `~/.local/state/harness-jail` if unset, but setting an explicit project-local directory is recommended |
-
-Apart from the sandbox plumbing (`/nix/store`, `/dev`, `/proc`, `/tmp`, and the
-resolver and CA files), only `homeDir`, `readOnlyPaths`, and `readWritePaths` are
-exposed. The host home directory and its credentials are not visible unless you
-explicitly mount them. In devenv, the project root is added to the read-write
-paths automatically.
+Apart from the sandbox plumbing (`/nix/store`, the Nix daemon socket and
+`nix.conf`, `/dev`, `/proc`, `/tmp`, and the resolver and CA files), only
+`homeDir`, `readWritePaths`, the devenv project root, and explicit
+`readOnlyPaths` are exposed. The host home directory and its credentials are not
+visible unless you explicitly mount them. The project root is mounted read-write
+automatically in devenv.
 
 The sandbox also gets a temporary writable `/tmp` (a tmpfs), discarded when the
 sandbox exits, unless you mount a host path there. To use a different in-sandbox
-home, set
-`services.harness-jail.environment.HOME` and make sure that directory is
-reachable through `homeDir`, `readOnlyPaths`, or `readWritePaths`.
+home, set `services.harness-jail.environment.HOME` and make sure that directory
+is reachable through `homeDir`, `readOnlyPaths`, or `readWritePaths`.
 
 ### Environment variables
 
@@ -219,7 +138,11 @@ With `clearEnv = true` (the default), the host environment is discarded. Only
 these variables reach the sandbox:
 
 - `HOME`, set to `homeDir`;
-- `PATH`, built from `extraPackages` and the wrapped package;
+- `PATH`, built from `extraPackages` and the wrapped package (the devenv module
+  adds `nix` and `devenv`);
+- `NIX_REMOTE = "daemon"` and
+  `NIX_CONFIG = "experimental-features = nix-command flakes"` (overridable via
+  `environment`);
 - `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, and `CURL_CA_BUNDLE`, set to the Nix CA
   bundle;
 - values from `environmentFile`;
@@ -227,9 +150,10 @@ these variables reach the sandbox:
 
 Built-in defaults are applied first, then `environmentFile`, then explicit
 `environment` values. This means an env file can override `HOME`, the CA
-variables, and the base `PATH`, while explicit `environment` values still take
-precedence over both. The wrapper always prepends the wrapped package and
-`extraPackages` to `PATH`, so the command and its tools remain runnable.
+variables, and the base `PATH`, while explicit `environment` values (including
+the module's Nix defaults) still take precedence over both. The wrapper always
+prepends the wrapped package and `extraPackages` to `PATH`, so the command and
+its tools remain runnable.
 
 Set `clearEnv = false` to inherit the host environment. In that case there is no
 default `HOME` override.
@@ -283,8 +207,8 @@ breaks clients that require a loopback exclusion.
 Patterns match the request hostname only. They do not match the scheme, path,
 query, or port, so allowlisting a host permits plain HTTP to every port on that
 host; HTTPS `CONNECT` is limited by `networkFilter.connectPorts`. Matching is
-case-sensitive, so write patterns in lowercase; a client that sends a mixed-case
-host (for example `API.example.com`) is denied. Supported glob syntax:
+case-sensitive, so a client that sends a mixed-case host (for example
+`API.example.com`) is denied. Supported glob syntax:
 
 | Syntax | Matches |
 | --- | --- |
@@ -318,9 +242,8 @@ port becomes reachable through the proxy.
 The host-side proxy listens on a random `127.x.y.z` address without
 authentication, so on a shared host any local user can connect to it. They
 cannot reach destinations outside the allowlist, but they can use it for the
-allowlisted destinations and for allowlisted host-local services. Run the
-harness under a dedicated account or VM, or restrict `127.0.0.0/8` access with
-firewall rules, if other local users are untrusted.
+allowlisted destinations and for allowlisted host-local services. Restrict
+`127.0.0.0/8` access with firewall rules if other local users are untrusted.
 
 `networkFilter.patterns` requires `enableNetwork = true`. An empty list disables
 filtering and restores normal `enableNetwork` behavior.
@@ -338,26 +261,65 @@ The sandbox includes a small set of common tools:
 bash coreutils gnugrep gnused gawk findutils diffutils gnutar gzip which git curl ripgrep
 ```
 
+The devenv module additionally provides `nix` and `devenv` on `PATH`.
+
 `/bin/sh` and `/usr/bin/env` are symlinked to Nix binaries. Apart from the
-resolver and CA files described above, no host `/usr`, `/bin`, or `/etc` contents
-are exposed, and no setuid binaries are available.
+resolver, Nix configuration, and CA files described above, no host `/usr`,
+`/bin`, or `/etc` contents are exposed, and no setuid binaries are available.
+
+## Using `devenv shell` inside the sandbox
+
+The devenv module makes the `nix` and `devenv` CLIs available inside the
+sandbox and mounts:
+
+- `/nix/store` read-only;
+- `/nix/var/nix/daemon-socket` read-only, when it exists;
+- `/etc/nix/nix.conf` read-only, when it exists.
+
+It also defaults `NIX_REMOTE` to `daemon` and enables flakes through
+`NIX_CONFIG`, so the project can be evaluated from inside the jail:
+
+```sh
+cd /path/to/project
+devenv shell -- harness
+# then, inside the agent or a harness command:
+devenv shell -- <command>
+```
+
+The outer `devenv shell` provides the harness script. The inner `devenv shell`
+re-evaluates the project, using the writable project root for `.devenv` and the
+persistent `homeDir` for Nix and devenv caches. The host environment of the
+outer shell is not forwarded because `clearEnv` is true.
+
+If a command needs network access during the inner `devenv shell` invocation,
+enable networking as needed:
+
+```nix
+services.harness-jail.enableNetwork = true;
+```
+
+> **Security note:** The Nix daemon runs outside the Bubblewrap sandbox. Giving
+> the sandbox access to its socket lets processes inside request arbitrary Nix
+> builds and store operations. Fetches and builds performed by the daemon also
+> do not go through `networkFilter`. Treat Nix daemon access as a deliberate
+> privilege grant. If that level of access is not acceptable for a project, do
+> not use this module's automatic Nix bindings for that project (or remove the
+> daemon-socket bind from `modules/harness/sandbox.nix`).
 
 ## Module reference
 
 ### `services.harness-jail`
 
-Available as `nixosModules.harness-jail`, `homeManagerModules.harness-jail`, and
-`devenvModules.harness-jail`.
+Available as `devenvModules.harness-jail`.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `enable` | bool | `false` | Enable the sandbox wrapper. |
 | `package` | package | — | Package providing the CLI to wrap. **Required.** |
 | `command` | string | — | Executable name to run inside the sandbox. **Required.** |
-| `daemon` | bool | `true` | Create a systemd unit. Ignored by devenv. |
 | `wrapperName` | string | `"harness"` | Name of the installed wrapper command. |
 | `args` | list of string | `[]` | Arguments prepended to the executable. |
-| `extraPackages` | list of package | common tools | Packages added to `PATH` inside the sandbox. |
+| `extraPackages` | list of package | common tools + `nix` + `devenv` | Packages added to `PATH` inside the sandbox. |
 | `enableNetwork` | bool | `false` | Share the host network namespace, or enable the allowlist proxy when `networkFilter.patterns` is set. |
 | `networkFilter.patterns` | list of string | `[]` | Hostname allowlist globs, matched case-sensitively. Requires `enableNetwork = true`; empty disables filtering. |
 | `networkFilter.connectPorts` | list of port | `[443]` | Destination ports allowed for `CONNECT` (HTTPS). Must not be empty. |
@@ -367,190 +329,27 @@ Available as `nixosModules.harness-jail`, `homeManagerModules.harness-jail`, and
 | `clearEnv` | bool | `true` | Discard the host environment. |
 | `environment` | attrs of string | `{}` | Environment variables set in the sandbox. |
 | `environmentFile` | string or null | `null` | Runtime env file sourced by the wrapper and masked inside the sandbox. |
-| `homeDir` | path or null | platform-specific | Persistent home directory. `null` uses a per-user runtime state directory. |
-
-### `services.headroom`
-
-Available as `nixosModules.headroom`, `homeManagerModules.headroom`, and
-`devenvModules.headroom`. See [Headroom proxy](#headroom-proxy).
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `enable` | bool | `false` | Enable the Headroom proxy. |
-| `package` | package | bundled Headroom | Headroom package to run. |
-| `host` | string | `"127.0.0.1"` | Listen address. |
-| `port` | port | `8787` | Listen port. |
-| `environment` | attrs of string | `{}` | Environment variables for Headroom. |
-| `environmentFile` | string or null | `null` | Env file loaded inside the sandbox. |
-| `extraFlags` | list of string | `[]` | Extra flags passed to `headroom proxy`. |
-| `readOnlyPaths` | list of path | `[]` | Extra read-only mounts. |
-| `readWritePaths` | list of path | `[]` | Extra read-write mounts. |
-
-### `services.litellm`
-
-Available as `nixosModules.litellm`, `homeManagerModules.litellm`, and
-`devenvModules.litellm`. See [LiteLLM proxy](#litellm-proxy).
-
-| Option | Type | Default | Description |
-| --- | --- | --- | --- |
-| `enable` | bool | `false` | Enable the LiteLLM proxy. |
-| `package` | package | `pkgs.litellm` | LiteLLM package to run. |
-| `host` | string | `"127.0.0.1"` | Listen address. |
-| `port` | port | `4000` | Listen port. |
-| `environment` | attrs of string | `{}` | Environment variables for LiteLLM. |
-| `environmentFile` | string or null | `null` | Env file bind-mounted at `/etc/litellm/env`. |
-| `extraFlags` | list of string | `[]` | Extra flags passed to `litellm`. |
-| `settings` | JSON value | `{}` | LiteLLM config, written as JSON. |
-
-### State directories and service managers
-
-| Module | NixOS state | Home Manager state | devenv state |
-| --- | --- | --- | --- |
-| `harness-jail` | `/var/lib/harness-jail` (daemon) | `~/.local/state/harness-jail` | `homeDir` or per-user default |
-| `headroom` | `/var/lib/headroom` | `~/.local/share/headroom` | `$DEVENV_STATE/headroom` |
-| `litellm` | `/var/lib/litellm` | `~/.local/share/litellm` | `$DEVENV_STATE/litellm` |
-
-NixOS uses system services, Home Manager uses user services, and devenv uses
-scripts or processes as appropriate.
-
-## Headroom proxy
-
-[Headroom](https://github.com/headroomlabs-ai/headroom) compresses tool output and
-LLM context through a local proxy. Enable it with:
-
-```nix
-{
-  services.headroom = {
-    enable = true;
-    port = 8787;
-    environment = {
-      HEADROOM_MODE = "cache";
-    };
-  };
-}
-```
-
-The proxy listens on `127.0.0.1:8787` by default. Point:
-
-- Anthropic-compatible clients at `http://127.0.0.1:8787`;
-- OpenAI-compatible clients at `http://127.0.0.1:8787/v1`;
-- liveness checks at `http://127.0.0.1:8787/livez`.
-
-The `headroom` CLI is installed alongside the service. The proxy always shares
-the host network namespace and always clears its environment. Pass provider
-credentials and other settings with `environment` or `environmentFile`.
-
-`environmentFile` is bind-mounted read-only at `/etc/headroom/env`, sourced
-inside the sandbox, and masked at its original host path. Values in `environment`
-take precedence over the file. Use a string path such as
-`/run/secrets/headroom.env`; the value is not copied into the Nix store. Add
-extra host paths with `readOnlyPaths` and `readWritePaths`; extra
-`headroom proxy` arguments go in `extraFlags`.
-
-## LiteLLM proxy
-
-The LiteLLM module runs [LiteLLM](https://github.com/BerriAI/litellm) as a
-sandboxed proxy with a declarative configuration:
-
-```nix
-{
-  services.litellm = {
-    enable = true;
-    port = 4000;
-    environment = {
-      LITELLM_MASTER_KEY = "sk-change-me";
-      ANTHROPIC_API_KEY = "sk-ant-change-me";
-      DATABASE_URL = "postgresql://litellm:litellm@127.0.0.1:5432/litellm";
-      STORE_MODEL_IN_DB = "True";
-    };
-    settings = {
-      model_list = [
-        {
-          model_name = "claude";
-          litellm_params = {
-            model = "anthropic/claude-sonnet-4";
-            api_key = "os.environ/ANTHROPIC_API_KEY";
-          };
-        }
-      ];
-      general_settings = {
-        master_key = "os.environ/LITELLM_MASTER_KEY";
-      };
-    };
-  };
-}
-```
-
-`settings` is converted to JSON and mounted at `/etc/litellm/config.json`.
-Liveness is exposed at `/health/liveliness`.
-
-Values in `environment` become part of the Nix store. The example above uses
-placeholders; do not commit real credentials to a Nix file. Use
-`environmentFile` for secrets: it is bind-mounted read-only at
-`/etc/litellm/env`, sourced inside the sandbox at runtime, and masked at its
-original host path inside the sandbox. Explicit values in `environment` take
-precedence over the file.
-
-The LiteLLM module defaults to the `SCARF_NO_ANALYTICS=True`,
-`DO_NOT_TRACK=True`, and `ANONYMIZED_TELEMETRY=False` environment variables.
-Override them in `environment` if needed.
-
-The LiteLLM sandbox always shares the host network namespace so it can reach
-model providers and databases. The default `services.litellm.package` is
-`pkgs.litellm` from this flake's overlay; import the overlay to get a
-full-server build with the proxy dependencies and a pre-generated Prisma client.
-Database-backed features then work without downloading Prisma engines or a Node
-toolchain at runtime. If the overlay is missing, nixpkgs' incomplete LiteLLM
-package is selected and the module emits a warning.
-
-The `litellm` CLI is installed alongside the service on NixOS, Home Manager, and
-devenv.
-
-> **NixOS:** nixpkgs also defines `services.litellm`. When importing this
-> flake's module, disable the upstream module first:
->
-> ```nix
-> {
->   disabledModules = [ "services/misc/litellm.nix" ];
->   imports = [ harness-jail.nixosModules.litellm ];
-> }
-> ```
+| `homeDir` | path or null | per-user state directory | Persistent home directory. `null` uses `~/.local/state/harness-jail` when `XDG_STATE_HOME` is unset. |
 
 ## Packages and overlay
 
-The flake exports:
-
-| Output | Description |
-| --- | --- |
-| `packages.<system>.copilot` | GitHub Copilot CLI (`copilot`). |
-| `packages.<system>.headroom` | Headroom AI (`headroom`). |
-| `packages.<system>.litellm` | LiteLLM proxy with the full server dependency set (Linux only). |
-| `overlays.default` | Adds `pkgs.copilot`, `pkgs.headroom`, and, on Linux, `pkgs.litellm`. |
-
-Build a package directly:
-
-```sh
-NIXPKGS_ALLOW_UNFREE=1 nix build --impure .#copilot
-nix build .#headroom
-nix build .#litellm
-```
-
-or use the overlay:
+The flake exposes `packages.<system>.copilot` and an overlay adding `copilot`:
 
 ```nix
 {
-  nixpkgs.overlays = [ inputs.harness-jail.overlays.default ];
+  overlays = [ inputs.harness-jail.overlays.default ];
+  packages = [ pkgs.copilot ];
 }
 ```
 
-The overlay is required for the full LiteLLM build. nixpkgs also provides a
-`litellm` package, but it does not include the proxy extras; importing the
-overlay overrides it with the full-server package used by the modules. On
-unsupported systems and on Darwin, the overlay only adds Copilot and Headroom.
-LiteLLM is Linux-only.
-
 `copilot` is unfree. Enable it with `nixpkgs.config.allowUnfree = true`, or set
 `NIXPKGS_ALLOW_UNFREE=1` when building it directly.
+
+Build it with:
+
+```sh
+NIXPKGS_ALLOW_UNFREE=1 nix build --impure .#copilot
+```
 
 ## Recipes
 
@@ -578,9 +377,10 @@ shell-compatible assignments:
 export COPILOT_GITHUB_TOKEN="ghp_..."
 ```
 
-The same pattern works for Headroom and LiteLLM.
-
 ### Give the agent access to a project
+
+In devenv, the project root is mounted read-write automatically. For extra
+paths outside the project:
 
 ```nix
 {
@@ -589,12 +389,10 @@ The same pattern works for Headroom and LiteLLM.
     package = pkgs.copilot;
     command = "copilot";
     enableNetwork = true;
-    readWritePaths = [ "/home/me/src/my-project" ];
+    readWritePaths = [ "/home/me/src/other-project" ];
   };
 }
 ```
-
-In devenv, the project root is mounted read-write automatically.
 
 ### Restrict network access to an allowlist
 
@@ -637,7 +435,6 @@ applications that rely on a loopback bypass for their own local service.
     enable = true;
     package = pkgs.hello;
     command = "hello";
-    daemon = false;
   };
 }
 ```
@@ -667,52 +464,55 @@ applications that rely on a loopback bypass for their own local service.
 
 Then run `agent` instead of `harness`.
 
+### Run `devenv shell` inside the sandbox
+
+The module already provides `nix`, `devenv`, the daemon socket, `nix.conf`, and
+a persistent `HOME`, so no extra configuration is needed for the basic case.
+For example, with a project tool exposed through `devenv shell`:
+
+```nix
+{
+  packages = [ pkgs.hello ];
+
+  services.harness-jail = {
+    enable = true;
+    package = pkgs.opencode;
+    command = "opencode";
+    enableNetwork = true;
+    homeDir = ./.home;
+  };
+}
+```
+
+From inside the agent's shell (or through a diagnostic wrapper configured with
+`command = "bash"` and `args = [ "-lc" ]`), verify:
+
+```sh
+cd /path/to/project
+devenv shell -- hello
+devenv shell -- nix --version
+```
+
 ## Examples
 
-The [`example/`](./example) directory contains complete, runnable setups:
+The [`example/`](./example) directory contains complete setups:
 
 | Example | Demonstrates |
 | --- | --- |
-| [`devenv-copilot`](./example/devenv-copilot) | Copilot CLI with a secretspec env file stored outside the project root and the project mounted read-write. |
+| [`devenv-copilot`](./example/devenv-copilot) | Copilot CLI with a secret env file stored outside the project root and the project mounted read-write. |
 | [`devenv-opencode-simple`](./example/devenv-opencode-simple) | Minimal opencode setup. |
-| [`devenv-opencode-litellm`](./example/devenv-opencode-litellm) | opencode plus LiteLLM and PostgreSQL in devenv. |
-| [`home-manager-opencode-litellm`](./example/home-manager-opencode-litellm) | Home Manager harness and LiteLLM user services, with a NixOS test. |
-| [`nixos-harness-network-filter`](./example/nixos-harness-network-filter) | NixOS VM test for allowlisted HTTP access, denied hosts, and fail-closed direct connections. |
-| [`nixos-harness-network-filter-opencode`](./example/nixos-harness-network-filter-opencode) | NixOS VM test running the real opencode through the allowlist proxy against a host-local OpenAI-compatible service. |
-| [`nixos-harness-one-shot`](./example/nixos-harness-one-shot) | NixOS wrapper with `daemon = false`. |
-| [`nixos-headroom`](./example/nixos-headroom) | Headroom service and liveness check. |
-| [`nixos-opencode-litellm`](./example/nixos-opencode-litellm) | NixOS opencode plus LiteLLM and PostgreSQL, with a NixOS test. |
 
-The `devenv-copilot` example reads its secret from
-`~/.config/harness-jail/secrets/harness-flake/default/environment_file`, outside
-the project root. Set it with `secretspec set environment_file` (or let the
-first `devenv shell` prompt for it). Keeping it outside the project means the
-sandbox's automatic read-write mount of the project root does not expose it.
+The `devenv-copilot` example reads its secret from SecretSpec, which can ask for
+the value on the first `devenv shell` prompt. Keeping the secret outside the
+project means the sandbox cannot read it, even though the project is mounted
+read-write.
 
 ## Troubleshooting
 
 ### `harness: command not found`
 
-- NixOS: rebuild with `nixos-rebuild switch`.
-- Home Manager: run `home-manager switch` and open a new shell.
 - devenv: run `devenv shell -- harness --version`.
 - If you changed `wrapperName`, use that name instead.
-
-### A service fails to start
-
-```sh
-# NixOS
-systemctl status harness-jail
-journalctl -u harness-jail
-
-# Home Manager
-systemctl --user status harness-jail
-journalctl --user -u harness-jail
-```
-
-Use the same commands with `headroom` or `litellm` instead of `harness-jail` for
-those services. For devenv, harness is a script; start the Headroom and LiteLLM
-processes with `devenv up` and check its output.
 
 ### The agent has no network access
 
@@ -742,13 +542,12 @@ If you use custom certificates, mount them with `readOnlyPaths` and set
 
 The wrapper creates a private proxy directory under `${XDG_RUNTIME_DIR:-/tmp}`
 and removes it on exit, together with the host-side `tinyproxy` and `socat`
-processes. Check that this directory is writable by the user or service running
-the harness.
+processes. Check that this directory is writable by the user running the
+harness.
 
 A `SIGKILL` cannot be trapped, so it may leave host-side `tinyproxy`/`socat`
 processes and a stale `harness-jail-proxy.*` directory behind (under
-`${XDG_RUNTIME_DIR:-/tmp}`). They listen only on a private loopback address and
-a Unix socket in that directory. Remove them manually if needed:
+`${XDG_RUNTIME_DIR:-/tmp}`). Remove them manually if needed:
 
 ```bash
 pkill -u "$USER" -x tinyproxy
@@ -758,10 +557,11 @@ rm -rf "${XDG_RUNTIME_DIR:-/tmp}"/harness-jail-proxy.*
 
 ### The agent cannot see my files or credentials
 
-This is intentional. Only `homeDir`, `readOnlyPaths`, `readWritePaths`, and (in
-devenv) the project root are visible from your host files. Add the paths you need
-explicitly. `environmentFile` is masked at its original path inside the sandbox,
-but symlinks or copies under other mounted paths can still expose it.
+This is intentional. Only `homeDir`, `readOnlyPaths`, `readWritePaths`, the
+devenv project root, and the sandbox plumbing are visible from your host files.
+Add the paths you need explicitly. `environmentFile` is masked at its original
+path inside the sandbox, but symlinks or copies under other mounted paths can
+still expose it.
 
 ### Environment variables are missing
 
@@ -775,37 +575,36 @@ Only the project root, `homeDir`, and explicit `readOnlyPaths`/`readWritePaths`
 are mounted from your host files. Files outside those paths do not exist inside
 the sandbox.
 
-### NixOS reports conflicting `services.litellm` options
+### `devenv shell` fails inside the sandbox
 
-Disable the upstream module before importing this one:
+- Check that the host Nix daemon is running and that
+  `/nix/var/nix/daemon-socket/socket` exists on the host.
+- Confirm that `nix` and `devenv` are on `PATH` inside the sandbox
+  (`command -v nix devenv`).
+- Make sure the command is run from a directory inside the project so
+  `devenv.lock` and `devenv.nix` are visible.
+- Check that Nix flakes are enabled; the module sets `NIX_CONFIG` by default, but
+  an explicit `environment.NIX_CONFIG` overrides it.
+- If evaluation needs to fetch missing inputs or substitutes, enable networking
+  or pre-populate the Nix store.
 
-```nix
-{
-  disabledModules = [ "services/misc/litellm.nix" ];
-}
-```
+### The sandbox does not work on macOS
 
-### The sandbox modules do not work on macOS
-
-Bubblewrap requires Linux. Some packages may build on macOS, but the sandbox
-modules do not.
+Bubblewrap requires Linux. The `copilot` package may build on macOS, but the
+sandbox module is Linux-only.
 
 ## Development
 
 ```sh
-# Evaluate and run the NixOS VM tests (Linux)
+# Evaluate and run the static checks
 NIXPKGS_ALLOW_UNFREE=1 nix flake check --impure
 
-# Build individual packages
+# Build the package
 NIXPKGS_ALLOW_UNFREE=1 nix build --impure .#copilot
-nix build .#headroom
-nix build .#litellm
 
 # Update package versions
 nix develop .#updateShell
 ./packages/copilot/update.sh
-./packages/headroom/update.sh
-./packages/litellm/update.sh
 
 # Format Nix sources
 nix fmt
@@ -814,9 +613,8 @@ nix fmt
 The `updateShell` includes `nix`, `curl`, `jq`, `nodejs_latest`, `python3`, and
 `uv`, and prints the available `update.sh` scripts.
 
-The flake's checks are NixOS VM tests and therefore run only on Linux.
+The flake's checks cover network-filter behavior and run on Linux.
 
 ## License
 
-The flake, modules, and examples are licensed under the Apache License 2.0. See
-[`LICENSE`](./LICENSE).
+MIT — see [LICENSE](./LICENSE).
