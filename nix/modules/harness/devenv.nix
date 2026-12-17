@@ -4,7 +4,7 @@
   pkgs,
   ...
 }: let
-  optionsModule = import ./options.nix {inherit lib pkgs;};
+  optionsModule = import ./options.nix {inherit config lib pkgs;};
   sandbox = import ./sandbox.nix {inherit lib pkgs;};
   cfg = config.services.harness-jail;
 

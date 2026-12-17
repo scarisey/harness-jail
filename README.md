@@ -81,20 +81,17 @@ Import the module and configure it in `devenv.nix`:
     package = pkgs.copilot;
     command = "copilot";
     enableNetwork = true;
-    homeDir = ./.home;
   };
 }
 ```
 
-Create `.home` before entering the shell. In devenv, `homeDir` falls back to a
-per-user state directory when unset, but an explicit project-local directory is
-recommended. The project root is mounted read-write automatically, so agents can
-edit the current project.
+`homeDir` defaults to `.home` under the project root and is created on first
+run. The project root is mounted read-write automatically, so agents can edit
+the current project.
 
 Run the wrapper with:
 
 ```sh
-mkdir -p .home
 devenv shell -- harness --version
 ```
 
@@ -145,9 +142,8 @@ command.
 
 `homeDir` is bind-mounted read-write at the same path inside the sandbox. When
 the environment is cleared, `HOME` is set to this directory, so application
-state stored there persists between runs. In devenv it defaults to
-`~/.local/state/harness-jail`, but setting an explicit project-local directory
-is recommended.
+state stored there persists between runs. In devenv it defaults to `.home`
+under the local project root.
 
 Apart from the sandbox plumbing (`/nix/store`, the Nix daemon socket and
 `nix.conf`, `/dev`, `/proc`, `/tmp`, and the resolver and CA files), only
@@ -358,7 +354,7 @@ Available as `devenvModules.harness-jail`.
 | `clearEnv` | bool | `true` | Discard the host environment. |
 | `environment` | attrs of string | `{}` | Environment variables set in the sandbox. |
 | `environmentFile` | string or null | `null` | Runtime env file sourced by the wrapper and masked inside the sandbox. |
-| `homeDir` | path or null | per-user state directory | Persistent home directory. `null` uses `~/.local/state/harness-jail` when `XDG_STATE_HOME` is unset. |
+| `homeDir` | path | `<project>/.home` | Persistent home directory. Cannot be null. |
 
 ## Packages and overlay
 
@@ -633,8 +629,7 @@ nix develop
 It provides `opencode` inside the bubblewrapped `harness` wrapper, plus
 development tools (`nix`, `devenv`, `bubblewrap`, `copier`, `alejandra`, `git`,
 `curl`, and `jq`). The repository is mounted read-write in the sandbox; the
-sandbox home uses the default per-user state directory
-(`~/.local/state/harness-jail`).
+sandbox home is the repository's `.home` directory.
 
 ```sh
 # Run the sandboxed agent against this repository
