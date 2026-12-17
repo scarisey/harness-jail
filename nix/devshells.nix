@@ -40,7 +40,7 @@
       NIX_CONFIG = "experimental-features = nix-command flakes";
     };
     environmentFile = null;
-    homeDir = null;
+    homeDir = ".home/";
   };
 
   bwrapCommand = sandbox.mkBwrapCommand {cfg = harnessCfg;};
