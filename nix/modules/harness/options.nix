@@ -1,4 +1,5 @@
 {
+  config,
   lib,
   pkgs,
 }: let
@@ -173,13 +174,11 @@ in {
     };
 
     homeDir = mkOption {
-      type = types.nullOr types.path;
-      default = null;
+      type = types.path;
+      default = config.devenv.root + "/.home";
       description = ''
         Dedicated persistent home directory for the sandboxed executable.
-        When null, the wrapper uses a per-user state directory at runtime
-        (`''${XDG_STATE_HOME:-$HOME/.local/state}/harness-jail`).
-        An explicit project-local directory is recommended in devenv.
+        Defaults to `.home` under the local devenv project root.
       '';
     };
   };

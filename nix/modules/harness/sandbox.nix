@@ -30,15 +30,13 @@ in {
     cfg,
     extraReadWritePaths ? [],
   }: let
-    staticHome = cfg.homeDir != null;
-
     proxy = networkFilter.mk {inherit cfg;};
 
     readOnlyPaths = unique (map toString cfg.readOnlyPaths);
     readWritePaths = unique (map toString (
       cfg.readWritePaths
       ++ extraReadWritePaths
-      ++ optional staticHome cfg.homeDir
+      ++ [cfg.homeDir]
     ));
 
     # The wrapped CLI gets the sandbox PATH; the wrapper only needs to locate
@@ -98,18 +96,15 @@ in {
       optionals (cfg.environmentFile != null)
       (bind "--ro-bind" (toString pkgs.emptyFile) cfg.environmentFile);
 
-    runtimeHomeSetup = optionalString (!staticHome) ''
-      HARNESS_JAIL_HOME="''${XDG_STATE_HOME:-$HOME/.local/state}/harness-jail"
+    homeDirSetup = ''
       umask 077
-      mkdir -p "$HARNESS_JAIL_HOME"
+      mkdir -p ${escapeShellArg (toString cfg.homeDir)}
     '';
 
     # With clearEnv the inner script starts from an empty environment;
-    # otherwise it inherits the host environment. The runtime home path is
-    # always passed through so the inner script can bind it.
+    # otherwise it inherits the host environment.
     envFlags =
       optionalString cfg.clearEnv " -i"
-      + optionalString (!staticHome) " HARNESS_JAIL_HOME=\"$HARNESS_JAIL_HOME\""
       + " HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS=\"\${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}\""
       + optionalString proxy.enabled " HARNESS_JAIL_PROXY_DIR=\"$HARNESS_JAIL_PROXY_DIR\"";
 
@@ -118,12 +113,7 @@ in {
     innerScript = pkgs.writeShellScript "bwrap-harness-inner" ''
       set -eo pipefail
 
-      sandbox_home=${
-        if staticHome
-        then escapeShellArg (toString cfg.homeDir)
-        else ''"$HARNESS_JAIL_HOME"''
-      }
-      unset HARNESS_JAIL_HOME
+      sandbox_home=${escapeShellArg (toString cfg.homeDir)}
       runtime_rw_paths="''${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}"
       unset HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS
       ${optionalString proxy.enabled ''
@@ -174,9 +164,6 @@ in {
         # cannot accidentally point the sandbox at a different proxy.
         bwrap_args+=(${escapeShellArgs (setenvArgs proxy.proxyEnv)})
       ''}
-      ${optionalString (!staticHome) ''
-        bwrap_args+=(--bind "$sandbox_home" "$sandbox_home")
-      ''}
       bwrap_args+=(${escapeShellArgs suffixArgs})
       bwrap_args+=(${escapeShellArgs maskArgs})
       bwrap_args+=(-- ${escapeShellArgs commandArgs} "$@")
@@ -186,7 +173,7 @@ in {
   in
     pkgs.writeShellScript "bwrap-harness" ''
       set -eo pipefail
-      ${runtimeHomeSetup}
+      ${homeDirSetup}
       ${optionalString proxy.enabled proxy.cleanupDefinition}
       ${optionalString proxy.enabled "trap proxy_cleanup EXIT INT TERM"}
       ${optionalString proxy.enabled proxy.hostSetup}
