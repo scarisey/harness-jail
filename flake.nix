@@ -21,6 +21,7 @@
 
     packages = forAllSystems ({pkgs, ...}: {
       copilot = pkgs.callPackage ./nix/packages/copilot {};
+      template-init = pkgs.callPackage ./nix/packages/template-init {};
     });
 
     checks = forAllSystems (args: import ./nix/checks.nix args);

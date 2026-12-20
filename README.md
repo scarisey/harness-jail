@@ -108,7 +108,11 @@ a devenv project with `opencode` and `harness-jail`.
 Generate a project with [Copier](https://copier.readthedocs.io/):
 
 ```sh
-copier copy --subdirectory templates/devenv-opencode gh:scarisey/harness-jail my-agent
+nix run github:scarisey/harness-jail#template-init -- my-agent
+# or, from a local checkout:
+nix run .#template-init -- my-agent
+# or directly with Copier:
+copier copy --vcs-ref main gh:scarisey/harness-jail my-agent
 # or, from a local checkout:
 copier copy templates/devenv-opencode my-agent
 
