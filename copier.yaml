@@ -1,0 +1,16 @@
+_subdirectory: templates/devenv-opencode
+_answers_file: .copier-answers.yml
+_exclude:
+  - copier.yaml
+  - copier.yml
+  - "~*"
+  - "*.py[co]"
+  - __pycache__
+  - .git
+  - .DS_Store
+  - .svn
+
+project_name:
+  type: str
+  default: harness-opencode
+  help: Name of the new project

@@ -1,0 +1,7 @@
+_answers_file: .copier-answers.yml
+
+project_name:
+  type: str
+  default: harness-opencode
+  help: Name of the new project
+

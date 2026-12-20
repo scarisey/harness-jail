@@ -1,0 +1,185 @@
+{
+  config,
+  lib,
+  pkgs,
+}: let
+  inherit (lib) literalExpression mkEnableOption mkOption types;
+in {
+  services.harness-jail = {
+    enable = mkEnableOption "Activate LLM harness sandboxing.";
+
+    wrapperName = mkOption {
+      type = types.strMatching "[A-Za-z0-9][A-Za-z0-9._-]*";
+      default = "harness";
+      description = "Name of the wrapper command installed on PATH.";
+    };
+
+    package = mkOption {
+      type = types.package;
+      description = "Nix package providing the CLI to wrap (for example pkgs.opencode).";
+      example = literalExpression "pkgs.opencode";
+    };
+
+    command = mkOption {
+      type = types.str;
+      description = "Executable name or path to run inside the sandbox.";
+      example = "opencode";
+    };
+
+    extraPackages = mkOption {
+      type = types.listOf types.package;
+      default = [
+        pkgs.bashNonInteractive
+        pkgs.coreutils
+        pkgs.gnugrep
+        pkgs.gnused
+        pkgs.gawk
+        pkgs.findutils
+        pkgs.diffutils
+        pkgs.gnutar
+        pkgs.gzip
+        pkgs.which
+        pkgs.git
+        pkgs.curl
+        pkgs.ripgrep
+      ];
+      defaultText = literalExpression "[ bashNonInteractive coreutils gnugrep gnused gawk findutils diffutils gnutar gzip which git curl ripgrep ]";
+      description = ''
+        Tools made available on PATH inside the sandbox (from the read-only Nix store).
+        The devenv module adds `nix` and `devenv` automatically so that
+        `devenv shell` can be run inside the sandbox.
+        /bin/sh and /usr/bin/env are provided as symlinks to Nix store binaries.
+        No setuid binaries (sudo, su) or host /usr, /bin, /etc contents are exposed.
+      '';
+    };
+
+    args = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "Arguments passed to the executable.";
+    };
+
+    enableNetwork = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Enable network access. When `networkFilter.patterns` is non-empty,
+        the sandbox does not share the host network namespace; instead it
+        receives access only to the allowlisted hosts through a local proxy.
+      '';
+    };
+
+    networkFilter.patterns = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = ''
+        Allowlist of hostname glob patterns. Requires `enableNetwork = true`.
+        Empty disables filtering.
+
+        Patterns match the hostname only (not scheme, path, query, or port).
+        Matching is case-sensitive (libc `fnmatch`), so write patterns in
+        lowercase; clients that send a mixed-case host are denied. Supported
+        glob syntax: `*`, `?`, `[abc]`, and `[!abc]`. `*.example.com` matches
+        subdomains but not `example.com` itself; list both when needed.
+        Patterns are limited to `A-Za-z0-9._-*?[]!` and 255 bytes; use punycode
+        for internationalized names.
+
+        The filter matches the name the client sends, not the resolved address,
+        and a trailing dot is significant. Use the same spelling as the client
+        (normally lowercase without a trailing dot).
+
+        The host-side proxy listens on a private loopback address without
+        authentication. On a shared host, other local users can use it to reach
+        allowlisted destinations.
+
+        The sandbox is given no direct network route. Applications must honor
+        the standard proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`,
+        `ALL_PROXY`, and their lowercase variants). The wrapper sets these
+        variables after `environment` and `environmentFile`, so they cannot be
+        redirected. Applications that ignore them fail closed. Only HTTP and
+        HTTPS are proxied; QUIC/HTTP3 is unavailable. `CONNECT` is limited to
+        `networkFilter.connectPorts` (default `[443]`), so raw TCP tunnelling
+        to other ports is refused.
+      '';
+      example = literalExpression ''["api.openai.com" "*.openai.com"]'';
+    };
+
+    networkFilter.connectPorts = mkOption {
+      type = types.listOf types.port;
+      default = [443];
+      description = ''
+        Destination ports allowed for HTTP `CONNECT` requests (HTTPS). A
+        non-empty list is required; tinyproxy treats an empty list as "all
+        ports allowed", so filtering refuses to start with one.
+
+        This also bounds what an application can tunnel over `CONNECT` to an
+        allowlisted host. Plain HTTP proxying is not affected by this list.
+      '';
+      example = literalExpression "[443]";
+    };
+
+    networkFilter.noProxy = mkOption {
+      type = types.listOf types.str;
+      default = ["localhost" "127.0.0.1" "::1"];
+      description = ''
+        Hosts that clients should reach directly, bypassing the allowlist
+        proxy. The value is exported as `NO_PROXY`/`no_proxy`.
+
+        Loopback is excluded by default so applications that use a local HTTP
+        service (for example a CLI talking to its own background service) keep
+        working. Because the sandbox has its own network namespace, a bypassed
+        loopback request reaches the sandbox's loopback, not the host's; host
+        services should listen on a non-loopback address or run inside the
+        sandbox.
+
+        Set this to `[]` to force loopback through the proxy. That makes
+        host-local services reachable (if `127.0.0.1` is allowlisted) but breaks
+        clients that require a loopback exclusion.
+      '';
+      example = literalExpression ''["localhost" "127.0.0.1" "::1"]'';
+    };
+
+    readOnlyPaths = mkOption {
+      type = types.listOf types.path;
+      default = [];
+      description = "Host paths mounted read-only at the same path inside the sandbox.";
+    };
+
+    readWritePaths = mkOption {
+      type = types.listOf types.path;
+      default = [];
+      description = "Host paths mounted read-write at the same path inside the sandbox.";
+    };
+
+    clearEnv = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Discard the host environment before starting the sandbox.";
+    };
+
+    environment = mkOption {
+      type = types.attrsOf types.str;
+      default = {};
+      description = "Environment variables set inside the sandbox. With clearEnv enabled, HOME defaults to homeDir unless overridden here.";
+    };
+
+    environmentFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = ''
+        Shell-compatible file of environment variables loaded by the wrapper
+        and passed into the sandbox. The file is masked inside the sandbox so
+        it cannot be read there, even if it lives under a mounted path.
+      '';
+    };
+
+    homeDir = mkOption {
+      type = types.path;
+      default = config.devenv.root + "/.home";
+      description = ''
+        Dedicated persistent home directory for the sandboxed executable.
+        Defaults to `.home` under the local devenv project root.
+      '';
+    };
+  };
+}
