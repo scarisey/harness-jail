@@ -1,5 +1,7 @@
 # harness-jail
 
+**WORK IN PROGRESS**
+
 Run LLM coding agents inside a small, declarative
 [Bubblewrap](https://github.com/containers/bubblewrap) sandbox, integrated with
 [devenv](https://devenv.sh).
