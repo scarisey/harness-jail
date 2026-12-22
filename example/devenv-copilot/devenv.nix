@@ -3,6 +3,9 @@
   pkgs,
   ...
 }: {
+  imports = [
+    inputs.harness-flake.devenvModules.harness-jail
+  ];
   overlays = [
     inputs.harness-flake.overlays.default
   ];

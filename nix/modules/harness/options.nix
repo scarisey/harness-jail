@@ -4,13 +4,14 @@
   pkgs,
 }: let
   inherit (lib) literalExpression mkEnableOption mkOption types;
+  defaults = (import ./defaults.nix {inherit lib pkgs;}).defaults;
 in {
   services.harness-jail = {
     enable = mkEnableOption "Activate LLM harness sandboxing.";
 
     wrapperName = mkOption {
       type = types.strMatching "[A-Za-z0-9][A-Za-z0-9._-]*";
-      default = "harness";
+      default = defaults.wrapperName;
       description = "Name of the wrapper command installed on PATH.";
     };
 
@@ -28,21 +29,7 @@ in {
 
     extraPackages = mkOption {
       type = types.listOf types.package;
-      default = [
-        pkgs.bashNonInteractive
-        pkgs.coreutils
-        pkgs.gnugrep
-        pkgs.gnused
-        pkgs.gawk
-        pkgs.findutils
-        pkgs.diffutils
-        pkgs.gnutar
-        pkgs.gzip
-        pkgs.which
-        pkgs.git
-        pkgs.curl
-        pkgs.ripgrep
-      ];
+      default = defaults.extraPackages;
       defaultText = literalExpression "[ bashNonInteractive coreutils gnugrep gnused gawk findutils diffutils gnutar gzip which git curl ripgrep ]";
       description = ''
         Tools made available on PATH inside the sandbox (from the read-only Nix store).
@@ -55,13 +42,13 @@ in {
 
     args = mkOption {
       type = types.listOf types.str;
-      default = [];
+      default = defaults.args;
       description = "Arguments passed to the executable.";
     };
 
     enableNetwork = mkOption {
       type = types.bool;
-      default = false;
+      default = defaults.enableNetwork;
       description = ''
         Enable network access. When `networkFilter.patterns` is non-empty,
         the sandbox does not share the host network namespace; instead it
@@ -71,7 +58,7 @@ in {
 
     networkFilter.patterns = mkOption {
       type = types.listOf types.str;
-      default = [];
+      default = defaults.networkFilter.patterns;
       description = ''
         Allowlist of hostname glob patterns. Requires `enableNetwork = true`.
         Empty disables filtering.
@@ -106,7 +93,7 @@ in {
 
     networkFilter.connectPorts = mkOption {
       type = types.listOf types.port;
-      default = [443];
+      default = defaults.networkFilter.connectPorts;
       description = ''
         Destination ports allowed for HTTP `CONNECT` requests (HTTPS). A
         non-empty list is required; tinyproxy treats an empty list as "all
@@ -120,10 +107,11 @@ in {
 
     networkFilter.noProxy = mkOption {
       type = types.listOf types.str;
-      default = ["localhost" "127.0.0.1" "::1"];
+      default = defaults.networkFilter.noProxy;
       description = ''
         Hosts that clients should reach directly, bypassing the allowlist
-        proxy. The value is exported as `NO_PROXY`/`no_proxy`.
+        proxy. The value is exported as `NO_PROXY`/`no_proxy` when network
+        filtering is enabled; entries are only validated in that case.
 
         Loopback is excluded by default so applications that use a local HTTP
         service (for example a CLI talking to its own background service) keep
@@ -141,25 +129,25 @@ in {
 
     readOnlyPaths = mkOption {
       type = types.listOf types.path;
-      default = [];
+      default = defaults.readOnlyPaths;
       description = "Host paths mounted read-only at the same path inside the sandbox.";
     };
 
     readWritePaths = mkOption {
       type = types.listOf types.path;
-      default = [];
+      default = defaults.readWritePaths;
       description = "Host paths mounted read-write at the same path inside the sandbox.";
     };
 
     clearEnv = mkOption {
       type = types.bool;
-      default = true;
+      default = defaults.clearEnv;
       description = "Discard the host environment before starting the sandbox.";
     };
 
     mountNixConf = mkOption {
       type = types.bool;
-      default = true;
+      default = defaults.mountNixConf;
       description = ''
         Mount the host `/etc/nix/nix.conf` read-only into the sandbox when it
         exists. The file configures the Nix client, but can also contain
@@ -175,13 +163,13 @@ in {
 
     environment = mkOption {
       type = types.attrsOf types.str;
-      default = {};
+      default = defaults.environment;
       description = "Environment variables set inside the sandbox. With clearEnv enabled, HOME defaults to homeDir unless overridden here.";
     };
 
     environmentFile = mkOption {
       type = types.nullOr types.str;
-      default = null;
+      default = defaults.environmentFile;
       description = ''
         Shell-compatible file of environment variables sourced by the wrapper
         and passed into the sandbox. With `clearEnv = true`, the file is

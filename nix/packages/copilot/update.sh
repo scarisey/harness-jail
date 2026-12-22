@@ -24,7 +24,7 @@ fetch_sri() {
   local raw
   local sri
   raw=$(nix-prefetch-url --type sha256 "$url")
-  sri=$(nix hash to-sri --type sha256 "$raw")
+  sri=$(nix hash convert --hash-algo sha256 --to sri "$raw")
   require_value "hash for $url" "$sri"
   printf '%s\n' "$sri"
 }

@@ -1,50 +1,26 @@
 {pkgs, ...}: let
+  defaultsModule = import ./modules/harness/defaults.nix {
+    inherit (pkgs) lib;
+    inherit pkgs;
+  };
   sandbox = import ./modules/harness/sandbox.nix {
     inherit (pkgs) lib;
     inherit pkgs;
   };
 
-  harnessCfg = {
-    wrapperName = "harness";
-    package = pkgs.opencode;
-    command = "opencode";
-    extraPackages = with pkgs; [
-      bashNonInteractive
-      coreutils
-      gnugrep
-      gnused
-      gawk
-      findutils
-      diffutils
-      gnutar
-      gzip
-      which
-      git
-      curl
-      ripgrep
-      nix
-      devenv
-    ];
-    args = ["--standalone"];
-    enableNetwork = true;
-    networkFilter = {
-      patterns = [];
-      connectPorts = [443];
-      noProxy = ["localhost" "127.0.0.1" "::1"];
-    };
-    readOnlyPaths = [];
-    readWritePaths = [];
-    clearEnv = true;
-    mountNixConf = true;
-    environment = {
-      NIX_REMOTE = "daemon";
-      NIX_CONFIG = "experimental-features = nix-command flakes";
-    };
-    environmentFile = null;
-    homeDir = ".home/";
-  };
+  harnessCfg = defaultsModule.withDevenvRuntime (defaultsModule.defaults
+    // {
+      package = pkgs.opencode;
+      command = "opencode";
+      args = ["--standalone"];
+      enableNetwork = true;
+      homeDir = ".home/";
+    });
 
-  bwrapCommand = sandbox.mkBwrapCommand {cfg = harnessCfg;};
+  bwrapCommand = sandbox.mkBwrapCommand {
+    cfg = harnessCfg;
+    allowRuntimeReadWritePaths = true;
+  };
 in
   {
     updateShell = pkgs.mkShell {
@@ -76,13 +52,11 @@ in
         pkgs.nix
         pkgs.opencode
         (pkgs.writeShellScriptBin "harness" ''
-          export HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS="''${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-$PWD}"
-          exec ${bwrapCommand} "$@"
+          HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS="$PWD" exec ${bwrapCommand} "$@"
         '')
       ];
 
       shellHook = ''
-        export HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS="$PWD"
         echo "harness-jail dev shell: run 'harness' to start opencode in the sandbox."
       '';
     };
