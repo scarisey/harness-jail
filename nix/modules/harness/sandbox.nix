@@ -29,6 +29,7 @@ in {
   mkBwrapCommand = {
     cfg,
     extraReadWritePaths ? [],
+    allowRuntimeReadWritePaths ? false,
   }: let
     proxy = networkFilter.mk {inherit cfg;};
 
@@ -103,7 +104,7 @@ in {
     # otherwise it inherits the host environment.
     envFlags =
       optionalString cfg.clearEnv " -i"
-      + " HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS=\"\${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}\""
+      + optionalString allowRuntimeReadWritePaths " HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS=\"\${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}\""
       + optionalString proxy.enabled " HARNESS_JAIL_PROXY_DIR=\"$HARNESS_JAIL_PROXY_DIR\" HARNESS_JAIL_PROXY_PORT=\"$HARNESS_JAIL_PROXY_PORT\"";
 
     # Sourcing the env file here (rather than in the outer script) lets the
@@ -112,7 +113,9 @@ in {
       set -eo pipefail
 
       sandbox_home=${escapeShellArg (toString cfg.homeDir)}
-      runtime_rw_paths="''${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}"
+      ${optionalString allowRuntimeReadWritePaths ''
+        runtime_rw_paths="''${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}"
+      ''}
       unset HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS
       ${optionalString proxy.enabled ''
         proxy_dir=$HARNESS_JAIL_PROXY_DIR
@@ -120,7 +123,7 @@ in {
         unset HARNESS_JAIL_PROXY_DIR HARNESS_JAIL_PROXY_PORT
       ''}
       # Keep internal paths out of reach of environmentFile.
-      readonly sandbox_home${optionalString proxy.enabled " proxy_dir proxy_port"} runtime_rw_paths
+      readonly sandbox_home${optionalString proxy.enabled " proxy_dir proxy_port"}${optionalString allowRuntimeReadWritePaths " runtime_rw_paths"}
 
       ${optionalString cfg.clearEnv ''
         # environmentFile is sourced as a normal shell file: expose the
@@ -142,17 +145,20 @@ in {
       ${optionalString proxy.enabled ''
         bwrap_args+=(--tmpfs /run --dir /run/harness-jail --ro-bind "$proxy_dir/proxy.sock" /run/harness-jail/proxy.sock)
       ''}
-      # Optional runtime-provided read-write paths, colon-separated. Used by
-      # the root development shell to mount the checkout without baking an
-      # absolute path into the flake.
-      if [ -n "$runtime_rw_paths" ]; then
-        IFS=: read -r -a runtime_rw_array <<< "$runtime_rw_paths"
-        for runtime_rw_path in "''${runtime_rw_array[@]}"; do
-          if [ -d "$runtime_rw_path" ]; then
-            bwrap_args+=(--bind "$runtime_rw_path" "$runtime_rw_path")
-          fi
-        done
-      fi
+      ${optionalString allowRuntimeReadWritePaths ''
+        # Opt-in runtime read-write paths, colon-separated. The development
+        # shell uses this to mount the checkout without baking an absolute path
+        # into the flake. Regular wrappers ignore it and unset it above so an
+        # inherited value cannot change their mounts.
+        if [ -n "$runtime_rw_paths" ]; then
+          IFS=: read -r -a runtime_rw_array <<< "$runtime_rw_paths"
+          for runtime_rw_path in "''${runtime_rw_array[@]}"; do
+            if [ -d "$runtime_rw_path" ]; then
+              bwrap_args+=(--bind "$runtime_rw_path" "$runtime_rw_path")
+            fi
+          done
+        fi
+      ''}
       ${optionalString cfg.clearEnv ''
         # HOME comes after the prefix but before defaults and the env file.
         bwrap_args+=(--setenv HOME "$sandbox_home")
@@ -201,9 +207,10 @@ in {
         ${pkgs.coreutils}/bin/env${envFlags} \
           ${pkgs.bash}/bin/bash --noprofile --norc ${innerScript} "$@" &
         harness_pid=$!
+        # Forward termination to the harness; its exit interrupts wait and the
+        # EXIT trap cleans up the host-side proxy processes.
         trap 'kill -TERM "$harness_pid" 2>/dev/null || true' TERM INT
         wait "$harness_pid"
-        exit $?
       ''}
       ${optionalString (!proxy.enabled) ''
         exec ${pkgs.coreutils}/bin/env${envFlags} \

@@ -1,8 +1,10 @@
 # Revue du projet `harness-jail`
 
-**Périmètre :** arbre de travail sur HEAD `9bcaf65`, incluant les corrections #1, #2, #3, #6, #7 et #8 ainsi que les corrections locales #4 et #5. Revue mise à jour après exécution des checks statiques et du check d'intégration NixOS VM.
+**Périmètre :** arbre de travail sur HEAD `9bcaf65`, incluant les corrections #1 à #9, les points mineurs et la couverture CI des pull requests. Revue mise à jour après implémentation et exécution des checks statiques, du build des checks rapides et du check d'intégration NixOS VM.
 
-**Verdict global :** l'architecture est saine et cohérente. Le sandbox est minimal par défaut, le filtre réseau repose sur une vraie frontière (socket Unix + tinyproxy dans le namespace hôte), la précédence des variables d'environnement est bien pensée et la documentation est désormais alignée sur le comportement réel. Les principaux problèmes relevés lors de la revue précédente ont été corrigés et couverts par un test d'intégration NixOS VM. Il reste surtout #9 (variable de montage runtime non documentée), quelques points mineurs et les limitations connues ci-dessous.
+**Verdict global :** l'architecture est saine et cohérente. Le sandbox est minimal par défaut, le filtre réseau repose sur une vraie frontière (socket Unix + tinyproxy dans le namespace hôte), la précédence des variables d'environnement est bien pensée et la documentation est désormais alignée sur le comportement réel. Tous les problèmes relevés lors de la revue précédente sont traités : #1 à #9 sont corrigés, les points mineurs sont corrigés ou documentés, et les PR exécutent désormais au moins les checks rapides. Seules les limitations connues ci-dessous restent, documentées.
+
+**Décision pour #9 :** la variable `HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS` est conservée pour le devShell, mais uniquement derrière l'option interne `allowRuntimeReadWritePaths = true`. Les wrappers ordinaires l'ignorent et la suppriment de l'environnement ; son comportement est documenté dans le README et couvert par les checks statiques et VM.
 
 ## Points forts
 
@@ -27,35 +29,33 @@
 - **#6 — Tests runtime :** `nix/tests/integration.nix` ajoute un check `harness-jail-integration` basé sur `pkgs.testers.nixosTest`. Il vérifie les hôtes autorisés/refusés, la sensibilité à la casse, les ports `CONNECT`, l'absence d'accès direct, `NO_PROXY`, `environmentFile` avec `HOME`/`PATH`, la précédence de `environment`, le port proxy dynamique (avec un service local sur `8888`), `mountNixConf` et le nettoyage des processus hôtes. Les checks statiques ont été adaptés au nouveau découpage `noProxyEnv`/`proxyEnvNames`. Le check VM et les checks statiques ont été exécutés avec succès.
 - **#7 — `environmentFile` avec `clearEnv = true` :** le script interne exporte `HOME="$sandbox_home"` et un `PATH` de base avant de sourcer le fichier. Le fichier peut les surcharger pour le sandbox, tandis que `environment` reste prioritaire. Le comportement et l'indisponibilité des variables hôtes sont documentés dans les options et le README.
 - **#8 — Port dynamique et retry :** `localPort = 8888` a disparu. Le wrapper choisit à l'exécution un port haut non privilégié et une adresse `127.x.y.z`, avec une boucle de 10 tentatives en cas d'échec de démarrage/readiness. Le port est transmis au relais et utilisé pour construire les variables `*_PROXY`. Le fallback de `XDG_RUNTIME_DIR` vérifie aussi la permission d'écriture.
+- **#9 — Variable runtime `HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS` :** elle est désormais limitée aux wrappers construits avec `allowRuntimeReadWritePaths = true` (le devShell), qui passe `$PWD` explicitement sans l'exporter dans `shellHook`. Les wrappers devenv normaux ignorent la variable et la suppriment avant de lancer Bubblewrap, y compris avec `clearEnv = false`. Le script interne la consomme et la retire de l'environnement du sandbox. Documentée dans le README (chemins séparés par `:`, répertoires existants uniquement, frontière de confiance côté appelant) et couverte par un check statique et le check VM (montage accepté uniquement en opt-in, variable absente du sandbox).
+- **Points mineurs :** le `exit $?` mort après `wait` est supprimé dans `sandbox.nix` ; `noProxy` n'est validé que lorsque le filtrage est activé (test ajouté) ; le commentaire Copilot au-dessus de `dontAutoPatchelf` est complété ; `update.sh` utilise `nix hash convert --hash-algo sha256 --to sri` ; les défauts partagés vivent dans `nix/modules/harness/defaults.nix` et sont consommés par `options.nix`, `devenv.nix` et `devshells.nix` ; les exemples importent le module via l'input flake et le package `opencode` redondant est expliqué ; le README précise que `ALL_PROXY` est une URL de proxy HTTP et que `bridge.log` n'est pas plafonné (limitation acceptée et documentée).
+- **CI sur pull request :** le flake expose `harness-jail-fast-checks`, agrégat des checks statiques. `build.yml` évalue tous les checks (`--no-build`) et construit cet agrégat sur les PR ; la suite complète, y compris le check VM, reste exécutée sur les pushs vers `main` et les lancements manuels.
 
 ---
 
-## Problème restant
+## Ancien problème #9 — historique et résolution
 
-### 9. Variable d'environnement cachée `HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS`
+Le wrapper transmettait et utilisait `HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS`, une liste de chemins séparés par `:` montés en lecture-écriture dans le sandbox. Elle était utilisée par le devShell (`nix/devshells.nix`) pour monter le dépôt sans figer de chemin absolu dans le flake, sans être documentée, et tout appelant du wrapper pouvait monter des répertoires hôtes arbitraires en écriture.
 
-Le wrapper transmet et utilise `HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS`, une liste de chemins séparés par `:` montés en lecture-écriture dans le sandbox. Cette variable est utilisée par le devShell (`nix/devshells.nix`) pour monter le dépôt sans figer de chemin absolu dans le flake. Elle n'est toujours documentée ni dans le README ni dans les options, et permet à tout appelant du wrapper de monter des répertoires hôtes arbitraires en écriture.
+Ce n'était pas une évasion depuis le sandbox (l'appelant est déjà l'utilisateur hôte), mais une fonctionnalité implicite de la surface d'attaque du wrapper, et une variable héritée par erreur changeait silencieusement les montages.
 
-Ce n'est pas une évasion depuis le sandbox (l'appelant est déjà l'utilisateur hôte), mais c'est une fonctionnalité implicite de la surface d'attaque du wrapper, et une variable d'environnement héritée par erreur par un processus qui lance `harness` changerait silencieusement les montages.
-
-**Recommandations :**
-
-- La documenter dans le README et dans la description des options.
-- Ou générer le script du devShell directement avec le chemin du checkout plutôt que de passer par une variable d'environnement runtime.
+**Résolution appliquée :** opt-in strict dans `mkBwrapCommand`, suppression systématique de la variable avant le sandbox, devShell seul autorisé à la définir, documentation complète dans le README et tests statiques/VM. Les checks statiques, le build de `harness-jail-fast-checks`, le check VM et `nix fmt -- --check .` passent.
 
 ---
 
-## Points mineurs et remarques
+## Points mineurs et remarques — tous traités
 
-- **`wait ...; exit $?` inutile sous `set -e`** : dans `nix/modules/harness/sandbox.nix` (mode proxy), `wait "$harness_pid"` non nul fait déjà sortir le script sous `set -e` ; le `exit $?` suivant est du code mort. Utiliser `status=0; wait "$harness_pid" || status=$?; exit "$status"` si l'intention est de contrôler le message ou le statut.
-- **`noProxy` validé même sans filtrage** : `validateNoProxyEntry` est appelé à chaque évaluation, y compris quand `patterns = []` et que le filtre est désactivé. Une valeur contenant une espace ou une virgule fait échouer l'évaluation alors qu'elle n'est pas utilisée. Valider uniquement si `enabled`, ou documenter ce comportement.
-- **Commentaire Copilot fantôme** : dans `nix/packages/copilot/default.nix`, le commentaire indique « see the comment above dontAutoPatchelf » alors qu'aucun commentaire explicatif n'existe au-dessus de `dontAutoPatchelf = true`. Ajouter l'explication ou supprimer la référence.
-- **Script de mise à jour** : `update.sh` utilise `nix hash to-sri` qui est déprécié dans les Nix récents (il fonctionne encore sur Nix 2.35 avec un avertissement). Migrer vers `nix hash convert --hash-algo sha256 --to sri`.
-- **CI sur pull request** : `build.yml` exécute `nix flake check --no-build` sur les PR, donc les checks — y compris le nouveau check VM — ne sont pas réellement exécutés avant fusion (seulement évalués). C'est probablement un choix de coût, mais cela laisse passer les régressions runtime ; envisager de lancer au moins les checks rapides sur PR.
-- **Logs du proxy hôte** : `tinyproxy.log` est borné par `LogLevel Warning`, mais `bridge.log` reste non plafonné. Peu critique en usage normal, à garder en tête sur une session longue.
-- **`ALL_PROXY` avec schéma HTTP** : la variable est positionnée à `http://127.0.0.1:<port dynamique>`, ce qui convient à curl/aux clients HTTP mais peut surprendre les outils qui interprètent `ALL_PROXY` comme un proxy SOCKS. Le README pourrait le préciser.
-- **Duplication des valeurs par défaut** : `nix/devshells.nix` réécrit manuellement une configuration `harnessCfg` (packages par défaut, args, etc.) qui duplique `nix/modules/harness/options.nix`. Une évolution des défauts du module risque de ne pas être reportée dans le devShell.
-- **Exemples** : `example/devenv-opencode-simple/devenv.nix` ajoute `opencode` dans `packages` alors que le module le fournit déjà au sandbox ; c'est utile pour le shell externe mais redondant, à clarifier par un commentaire. Les exemples mélangent aussi import via `devenv.yaml` (`imports: - ../../nix/modules/harness`) et import par input flake recommandé dans le README ; harmoniser faciliterait la compréhension.
+- **`wait ...; exit $?` inutile sous `set -e` — corrigé :** le `exit $?` mort dans `nix/modules/harness/sandbox.nix` (mode proxy) est supprimé ; le commentaire précise que l'interruption de `wait` déclenche le trap `EXIT` de nettoyage.
+- **`noProxy` validé même sans filtrage — corrigé :** `validateNoProxyEntry` n'est appliqué que lorsque le filtrage est activé (`enabled`). Un check vérifie qu'une entrée invalide est acceptée quand les patterns sont vides.
+- **Commentaire Copilot fantôme — corrigé :** le commentaire au-dessus de `dontAutoPatchelf = true` explique désormais le format SEA et pourquoi seul l'interpréteur est patché.
+- **Script de mise à jour — corrigé :** `update.sh` utilise `nix hash convert --hash-algo sha256 --to sri` (vérifié sur Nix 2.35).
+- **CI sur pull request — corrigé :** les PR exécutent l'évaluation des checks et le build de `harness-jail-fast-checks` ; la suite complète avec la VM reste sur pushs `main` et lancements manuels.
+- **Logs du proxy hôte — documenté :** `tinyproxy.log` ne journalise que les avertissements et erreurs réelles ; `bridge.log` reste non plafonné et cette limitation est maintenant documentée dans le dépannage.
+- **`ALL_PROXY` avec schéma HTTP — documenté :** le README précise que les six variables utilisent une URL `http://127.0.0.1:<port>` et que les clients considérant `ALL_PROXY` uniquement comme un proxy SOCKS ne sont pas supportés.
+- **Duplication des valeurs par défaut — corrigé :** les défauts partagés sont centralisés dans `nix/modules/harness/defaults.nix` et réutilisés par les options, le module devenv et le devShell ; l'injection `nix`/`devenv` et les variables `NIX_*` du module sont factorisées dans `withDevenvRuntime`.
+- **Exemples — corrigés :** le package `opencode` redondant est expliqué comme outil du shell externe ; les deux exemples importent le module via l'input flake `harness-flake`, de façon homogène.
 
 ## Limitations connues (déjà identifiées, toujours présentes)
 
@@ -67,8 +67,14 @@ Ce n'est pas une évasion depuis le sandbox (l'appelant est déjà l'utilisateur
 
 ## Conclusion
 
-Le projet atteint bien son objectif : un sandbox déclaratif, lisible et raisonnablement durci pour lancer des agents de codage avec un périmètre de fichiers et de réseau explicite. Les corrections #1 à #8 sont intégrées et le comportement runtime principal est désormais couvert par un check NixOS VM. Les points restants avant de considérer l'ensemble comme stabilisé sont surtout :
+Le projet atteint bien son objectif : un sandbox déclaratif, lisible et raisonnablement durci pour lancer des agents de codage avec un périmètre de fichiers et de réseau explicite. Toutes les corrections #1 à #9, les points mineurs et la couverture CI PR sont intégrées et le comportement runtime principal est couvert par un check NixOS VM.
 
-1. documenter ou supprimer la variable runtime `HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS` (#9) ;
-2. exécuter réellement les checks rapides en CI sur les pull requests ;
-3. traiter les points mineurs restants (logs du pont, duplication des défauts, validation `noProxy` sans filtrage).
+Vérifications exécutées après implémentation :
+
+- `nix fmt -- --check .` ;
+- `nix flake check --impure --accept-flake-config --no-build` ;
+- build de `checks.x86_64-linux.harness-jail-fast-checks` ;
+- build et exécution du check VM `checks.x86_64-linux.harness-jail-integration` ;
+- conversion de hash de `update.sh` vérifiée avec `nix hash convert`.
+
+Il ne reste que les limitations connues ci-dessus, toutes documentées.

@@ -68,7 +68,10 @@ in {
       else cfg.networkFilter.patterns != [];
 
     patterns = map validatePattern cfg.networkFilter.patterns;
-    noProxy = map validateNoProxyEntry cfg.networkFilter.noProxy;
+    noProxy =
+      if enabled
+      then map validateNoProxyEntry cfg.networkFilter.noProxy
+      else cfg.networkFilter.noProxy;
 
     filterFile =
       pkgs.writeText "harness-jail-network-filter"

@@ -156,6 +156,21 @@ The wrapper is installed as a devenv script. It sources `environmentFile`
 outside Bubblewrap, prepares the Nix access paths, and starts the sandboxed
 command.
 
+#### Runtime read-write paths
+
+The repository's development shell sets
+`HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS` to the current directory so the
+checkout can be mounted without baking an absolute path into the flake. It is
+a colon-separated list of existing host directories bind-mounted read-write at
+the same path; paths containing `:` are unsupported, and missing directories
+are ignored. The wrapper consumes and unsets the variable before launching the
+sandbox, so it never reaches the sandboxed process.
+
+Only wrappers built with `allowRuntimeReadWritePaths = true` (used by the
+development shell) honor this variable. Regular devenv module wrappers ignore
+it and unset it, so an inherited value cannot change their mounts. This is not
+a sandbox boundary: the caller already runs on the host with the same user.
+
 ### Home directory and state
 
 `homeDir` is bind-mounted read-write at the same path inside the sandbox. When
@@ -262,10 +277,12 @@ With patterns set, the sandbox does **not** share the host network namespace. It
 gets a loopback-only network and a local proxy endpoint, and the wrapper sets
 `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and their lowercase forms to point at
 that endpoint. These values are applied after `environment` and
-`environmentFile`, so they cannot be redirected to another proxy. A filtering
-proxy runs in the host network namespace and forwards only requests whose
-hostname matches the allowlist. Direct connections to external hosts and DNS
-queries from inside the sandbox are not available.
+`environmentFile`, so they cannot be redirected to another proxy. All six
+variables, including `ALL_PROXY`, are set to an `http://127.0.0.1:<port>` URL;
+tools that interpret `ALL_PROXY` exclusively as a SOCKS endpoint are not
+supported. A filtering proxy runs in the host network namespace and forwards
+only requests whose hostname matches the allowlist. Direct connections to
+external hosts and DNS queries from inside the sandbox are not available.
 
 `NO_PROXY`/`no_proxy` defaults to `localhost,127.0.0.1,::1`. This keeps
 applications that talk to their own local HTTP service working. Because the
@@ -412,7 +429,7 @@ Available as `devenvModules.harness-jail`.
 | `enableNetwork` | bool | `false` | Share the host network namespace, or enable the allowlist proxy when `networkFilter.patterns` is set. |
 | `networkFilter.patterns` | list of string | `[]` | Hostname allowlist globs, matched case-sensitively. Requires `enableNetwork = true`; empty disables filtering. |
 | `networkFilter.connectPorts` | list of port | `[443]` | Destination ports allowed for `CONNECT` (HTTPS). Must not be empty. |
-| `networkFilter.noProxy` | list of string | `["localhost" "127.0.0.1" "::1"]` | Hosts exported as `NO_PROXY`/`no_proxy`. Empty forces everything through the proxy. |
+| `networkFilter.noProxy` | list of string | `["localhost" "127.0.0.1" "::1"]` | Hosts exported as `NO_PROXY`/`no_proxy` when filtering is enabled; empty forces everything through the proxy. Entries must not contain commas or whitespace when filtering is enabled. |
 | `readOnlyPaths` | list of path | `[]` | Host paths mounted read-only at the same path. |
 | `readWritePaths` | list of path | `[]` | Host paths mounted read-write at the same path. |
 | `clearEnv` | bool | `true` | Discard the host environment. |
@@ -596,7 +613,8 @@ The [`example/`](./example) directory contains complete setups:
 The `devenv-copilot` example reads its secret from SecretSpec, which can ask for
 the value on the first `devenv shell` prompt. Keeping the secret outside the
 project means the sandbox cannot read it, even though the project is mounted
-read-write.
+read-write. Both examples import the module through the flake input declared
+in `devenv.yaml`.
 
 ## Troubleshooting
 
@@ -635,6 +653,12 @@ The wrapper creates a private proxy directory under `${XDG_RUNTIME_DIR:-/tmp}`
 and removes it on exit, together with the host-side `tinyproxy` and `socat`
 processes. Check that this directory is writable by the user running the
 harness.
+
+The host-side proxy writes diagnostics to `tinyproxy.log` and `bridge.log` in
+its temporary directory. `tinyproxy.log` keeps only warnings and real errors
+(per-request denials are not logged); `bridge.log` captures `socat` diagnostics
+and is not size-capped, so a long session with repeated bridge errors can grow
+it.
 
 A `SIGKILL` cannot be trapped, so it may leave host-side `tinyproxy`/`socat`
 processes and a stale `harness-jail-proxy.*` directory behind (under
@@ -721,9 +745,11 @@ The `updateShell` includes `nix`, `curl`, `jq`, `nodejs_latest`, `python3`, and
 The flake's checks run on Linux. They include static network-filter checks and a
 NixOS VM integration check covering allowlisted and denied hosts, `CONNECT`
 ports, direct-access blocking, `NO_PROXY`, `environmentFile` with `HOME`/`PATH`,
-the dynamic proxy port, `mountNixConf`, and host proxy cleanup. `nix flake check`
-on pull requests currently only evaluates them (`--no-build`); the VM check runs
-on pushes and manual runs.
+the dynamic proxy port, `mountNixConf`, runtime read-write path scoping, and
+host proxy cleanup. `harness-jail-fast-checks` aggregates the static checks.
+On pull requests the workflow evaluates all checks and builds the fast checks;
+the full suite including the NixOS VM check runs on pushes to `main` and manual
+runs.
 
 ## License
 
