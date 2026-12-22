@@ -9,7 +9,8 @@ secretspec:
   enable: true
   provider: local_files  # keyring, dotenv, env, 1password, lastpass
   profile: default   # profile from secretspec.toml
-# allow_unfree: true
+
+allow_unfree: true
 
 # If you're not willing to allow unsupported packages:
 # allow_unsupported_system: false

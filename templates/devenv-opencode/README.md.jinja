@@ -27,8 +27,14 @@ devenv shell -- <command>
 The persistent sandbox home lives in `.home`. The project root is mounted
 read-write automatically.
 
+> **Warning:** The agent can modify `devenv.nix`, lockfiles, `.git/hooks`, and
+> scripts in the writable project root. Those files can run outside the sandbox
+> with your privileges the next time you run `devenv shell`, `git commit`, or a
+> build command. Review `git diff` before running them.
+
 ## Structure
 
-- `devenv.yaml` — devenv inputs, including harness-jail and opencode.
-- `devenv.nix` — imports the harness-jail module and configures the sandbox.
+- `devenv.yaml` — devenv inputs for `nixpkgs` and `harness-jail`.
+- `devenv.nix` — imports the harness-jail module and configures the sandbox for
+  `pkgs.opencode` (opencode comes from nixpkgs, not a separate input).
 - `.home/` — persistent home directory mounted into the sandbox.

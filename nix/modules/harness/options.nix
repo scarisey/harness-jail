@@ -157,6 +157,22 @@ in {
       description = "Discard the host environment before starting the sandbox.";
     };
 
+    mountNixConf = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Mount the host `/etc/nix/nix.conf` read-only into the sandbox when it
+        exists. The file configures the Nix client, but can also contain
+        sensitive host settings such as `access-tokens`.
+
+        Set this to `false` to avoid exposing it. The devenv module still sets
+        `NIX_REMOTE` and `NIX_CONFIG` by default, so the daemon and flakes
+        remain usable; pass any other required settings through
+        `environment.NIX_CONFIG`.
+      '';
+      example = false;
+    };
+
     environment = mkOption {
       type = types.attrsOf types.str;
       default = {};
@@ -167,9 +183,17 @@ in {
       type = types.nullOr types.str;
       default = null;
       description = ''
-        Shell-compatible file of environment variables loaded by the wrapper
-        and passed into the sandbox. The file is masked inside the sandbox so
-        it cannot be read there, even if it lives under a mounted path.
+        Shell-compatible file of environment variables sourced by the wrapper
+        and passed into the sandbox. With `clearEnv = true`, the file is
+        sourced with `HOME` set to `homeDir` and a base `PATH` containing the
+        wrapped package and `extraPackages`; host environment variables are not
+        available. The file may override `HOME` and `PATH`, but explicit
+        `environment` values still win.
+
+        The file is masked inside the sandbox so it cannot be read there, even
+        if it lives under a mounted path. A symlink or copy under another
+        mounted path can still expose it, so keep secrets outside writable
+        mounts when possible.
       '';
     };
 

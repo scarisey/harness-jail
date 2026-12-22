@@ -72,7 +72,7 @@ in
               noProxy = ["localhost" "127.0.0.1" "::1"];
             };
           };
-        }).proxyEnv.NO_PROXY
+        }).noProxyEnv.NO_PROXY
       } = "localhost,127.0.0.1,::1"
       test ${
         pkgs.lib.escapeShellArg
@@ -85,7 +85,7 @@ in
               noProxy = [];
             };
           };
-        }).proxyEnv.NO_PROXY
+        }).noProxyEnv.NO_PROXY
       } = ""
       touch $out
     '';
@@ -135,4 +135,14 @@ in
       grep -q 'Allow 127\.0\.0\.1' ${hostSetupFile}
       touch $out
     '';
+    harness-network-filter-dynamic-port = pkgs.runCommand "harness-network-filter-dynamic-port" {} ''
+      # The relay port must be selected at runtime, not baked into the script.
+      ! grep -q '8888' ${hostSetupFile} ${filterImpl.relayScript}
+      grep -q 'HARNESS_JAIL_PROXY_PORT=' ${hostSetupFile}
+      grep -q 'TCP:"$HARNESS_JAIL_PROXY_ADDR:$HARNESS_JAIL_PROXY_PORT"' ${hostSetupFile}
+      grep -q 'TCP-LISTEN:"$proxy_port"' ${filterImpl.relayScript}
+      grep -q 'TCP:127.0.0.1:"$proxy_port"' ${filterImpl.relayScript}
+      touch $out
+    '';
+    harness-jail-integration = import ./tests/integration.nix {inherit pkgs;};
   }

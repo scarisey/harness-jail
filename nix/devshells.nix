@@ -35,6 +35,7 @@
     readOnlyPaths = [];
     readWritePaths = [];
     clearEnv = true;
+    mountNixConf = true;
     environment = {
       NIX_REMOTE = "daemon";
       NIX_CONFIG = "experimental-features = nix-command flakes";

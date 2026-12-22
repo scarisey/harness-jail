@@ -15,13 +15,10 @@
     unique
     ;
 
-  # Port used on the sandbox loopback and on the host's private proxy address.
-  localPort = 8888;
-
   # Filtering flow:
-  #   sandboxed client -> 127.0.0.1:8888 (in-sandbox socat relay)
+  #   sandboxed client -> 127.0.0.1:<dynamic port> (in-sandbox socat relay)
   #     -> /run/harness-jail/proxy.sock (read-only bind mount)
-  #     -> host socat bridge -> tinyproxy on a private 127/8 address
+  #     -> host socat bridge -> tinyproxy on a private 127/8 address and port
   #     -> host network, filtered by the hostname allowlist.
   #
   # The sandbox keeps its isolated network namespace; the bind-mounted Unix
@@ -78,31 +75,44 @@ in {
       (concatStringsSep "\n" patterns
         + optionalString enabled "\n");
 
-    proxyEnv = {
-      HTTP_PROXY = "http://127.0.0.1:${toString localPort}";
-      HTTPS_PROXY = "http://127.0.0.1:${toString localPort}";
-      ALL_PROXY = "http://127.0.0.1:${toString localPort}";
-      http_proxy = "http://127.0.0.1:${toString localPort}";
-      https_proxy = "http://127.0.0.1:${toString localPort}";
-      all_proxy = "http://127.0.0.1:${toString localPort}";
+    # NO_PROXY is static. The proxy URLs are built at runtime once a free port
+    # has been selected; keeping them out of the Nix string avoids baking a
+    # fixed local port into the sandbox.
+    noProxyEnv = {
       NO_PROXY = concatStringsSep "," noProxy;
       no_proxy = concatStringsSep "," noProxy;
     };
+    proxyEnvNames = [
+      "HTTP_PROXY"
+      "HTTPS_PROXY"
+      "ALL_PROXY"
+      "http_proxy"
+      "https_proxy"
+      "all_proxy"
+    ];
 
     # Starts a private tinyproxy in the host network namespace and exposes it
     # through a Unix socket. The sandbox cannot reach the host network
     # directly; it can only reach the bind-mounted socket.
     hostSetup = optionalString enabled ''
       proxy_base="''${XDG_RUNTIME_DIR:-/tmp}"
-      if [ ! -d "$proxy_base" ]; then
+      if [ ! -d "$proxy_base" ] || [ ! -w "$proxy_base" ]; then
         proxy_base=/tmp
       fi
       HARNESS_JAIL_PROXY_DIR="$(${pkgs.coreutils}/bin/mktemp -d "$proxy_base/harness-jail-proxy.XXXXXX")"
 
-      HARNESS_JAIL_PROXY_ADDR="127.$((RANDOM % 254 + 1)).$((RANDOM % 254 + 1)).$((RANDOM % 254 + 2))"
+      proxy_ready=0
+      for attempt in {1..10}; do
+        proxy_ready=0
+        HARNESS_JAIL_PROXY_ADDR="127.$((RANDOM % 254 + 1)).$((RANDOM % 254 + 1)).$((RANDOM % 254 + 2))"
+        HARNESS_JAIL_PROXY_PORT="$((20000 + RANDOM % 40000))"
 
-      ${pkgs.coreutils}/bin/cat >"$HARNESS_JAIL_PROXY_DIR/tinyproxy.conf" <<EOF
-      Port ${toString localPort}
+        ${pkgs.coreutils}/bin/rm -f \
+          "$HARNESS_JAIL_PROXY_DIR/proxy.sock" \
+          "$HARNESS_JAIL_PROXY_DIR/tinyproxy.pid"
+
+        ${pkgs.coreutils}/bin/cat >"$HARNESS_JAIL_PROXY_DIR/tinyproxy.conf" <<EOF
+      Port $HARNESS_JAIL_PROXY_PORT
       Listen $HARNESS_JAIL_PROXY_ADDR
       ${concatMapStringsSep "\n      " (port: "ConnectPort ${toString port}") connectPorts}
       Timeout 3600
@@ -121,53 +131,64 @@ in {
       FilterDefaultDeny Yes
       EOF
 
-      ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/env -i \
-        PATH=${makeBinPath [pkgs.coreutils pkgs.tinyproxy pkgs.socat]} \
-        TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
-        ${pkgs.tinyproxy}/bin/tinyproxy -d -c "$HARNESS_JAIL_PROXY_DIR/tinyproxy.conf" \
-        >>"$HARNESS_JAIL_PROXY_DIR/tinyproxy.log" 2>&1 &
-      HARNESS_JAIL_PROXY_PID=$!
+        ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/env -i \
+          PATH=${makeBinPath [pkgs.coreutils pkgs.tinyproxy pkgs.socat]} \
+          TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
+          ${pkgs.tinyproxy}/bin/tinyproxy -d -c "$HARNESS_JAIL_PROXY_DIR/tinyproxy.conf" \
+          >>"$HARNESS_JAIL_PROXY_DIR/tinyproxy.log" 2>&1 &
+        HARNESS_JAIL_PROXY_PID=$!
 
-      ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/env -i \
-        PATH=${makeBinPath [pkgs.coreutils pkgs.tinyproxy pkgs.socat]} \
-        TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
-        ${pkgs.socat}/bin/socat \
-        UNIX-LISTEN:"$HARNESS_JAIL_PROXY_DIR/proxy.sock",fork,mode=0600 \
-        TCP:"$HARNESS_JAIL_PROXY_ADDR:${toString localPort}" \
-        </dev/null >>"$HARNESS_JAIL_PROXY_DIR/bridge.log" 2>&1 &
-      HARNESS_JAIL_PROXY_BRIDGE_PID=$!
+        ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/env -i \
+          PATH=${makeBinPath [pkgs.coreutils pkgs.socat]} \
+          TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
+          ${pkgs.socat}/bin/socat \
+          UNIX-LISTEN:"$HARNESS_JAIL_PROXY_DIR/proxy.sock",fork,mode=0600 \
+          TCP:"$HARNESS_JAIL_PROXY_ADDR:$HARNESS_JAIL_PROXY_PORT" \
+          </dev/null >>"$HARNESS_JAIL_PROXY_DIR/bridge.log" 2>&1 &
+        HARNESS_JAIL_PROXY_BRIDGE_PID=$!
 
-      # Readiness checks must exercise the whole path (Unix socket -> bridge ->
-      # tinyproxy), not just a listening socket: a bind mount or bridge that is
-      # broken would otherwise pass startup and fail later with a generic
-      # connection error. A request to a reserved name is expected to be denied,
-      # but any HTTP response proves tinyproxy handled it end to end.
-      readiness_host=harness-jail-readiness.invalid
-      proxy_ready=0
-      for _ in {1..100}; do
-        if [ -S "$HARNESS_JAIL_PROXY_DIR/proxy.sock" ]; then
-          response=$(
-            ${pkgs.coreutils}/bin/printf \
-              'GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' \
-              "$readiness_host" "$readiness_host" \
-              | ${pkgs.coreutils}/bin/timeout 1 \
-                ${pkgs.socat}/bin/socat - UNIX-CONNECT:"$HARNESS_JAIL_PROXY_DIR/proxy.sock" \
-                2>/dev/null || true
-          )
-          case "$response" in
-            *"HTTP/1."*)
-              proxy_ready=1
-              break
-              ;;
-          esac
-        fi
-        if ! kill -0 "$HARNESS_JAIL_PROXY_PID" 2>/dev/null; then
+        # Readiness checks must exercise the whole path (Unix socket -> bridge ->
+        # tinyproxy), not just a listening socket: a bind mount or bridge that is
+        # broken would otherwise pass startup and fail later with a generic
+        # connection error. A request to a reserved name is expected to be denied,
+        # but any HTTP response proves tinyproxy handled it end to end.
+        readiness_host=harness-jail-readiness.invalid
+        for probe in {1..100}; do
+          if [ -S "$HARNESS_JAIL_PROXY_DIR/proxy.sock" ]; then
+            response=$(
+              ${pkgs.coreutils}/bin/printf \
+                'GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' \
+                "$readiness_host" "$readiness_host" \
+                | ${pkgs.coreutils}/bin/timeout 1 \
+                  ${pkgs.socat}/bin/socat - UNIX-CONNECT:"$HARNESS_JAIL_PROXY_DIR/proxy.sock" \
+                  2>/dev/null || true
+            )
+            case "$response" in
+              *"HTTP/1."*)
+                proxy_ready=1
+                break
+                ;;
+            esac
+          fi
+          if ! kill -0 "$HARNESS_JAIL_PROXY_PID" 2>/dev/null; then
+            break
+          fi
+          if ! kill -0 "$HARNESS_JAIL_PROXY_BRIDGE_PID" 2>/dev/null; then
+            break
+          fi
+          ${pkgs.coreutils}/bin/sleep 0.05
+        done
+
+        if [ "$proxy_ready" = 1 ]; then
           break
         fi
-        if ! kill -0 "$HARNESS_JAIL_PROXY_BRIDGE_PID" 2>/dev/null; then
-          break
-        fi
-        ${pkgs.coreutils}/bin/sleep 0.05
+
+        # A random port on the private loopback address can still collide with
+        # an existing listener. Stop the partial attempt and pick a new
+        # address/port pair.
+        stop_proxy_process "$HARNESS_JAIL_PROXY_BRIDGE_PID"
+        stop_proxy_process "$HARNESS_JAIL_PROXY_PID"
+        unset HARNESS_JAIL_PROXY_BRIDGE_PID HARNESS_JAIL_PROXY_PID
       done
 
       if [ "$proxy_ready" != 1 ]; then
@@ -217,8 +238,17 @@ in {
     relayScript = pkgs.writeShellScript "harness-jail-proxy-relay" ''
       set -eo pipefail
 
+      proxy_port="$1"
+      shift
+      case "$proxy_port" in
+        ""|*[!0-9]*)
+          echo "harness-jail: invalid proxy relay port" >&2
+          exit 2
+          ;;
+      esac
+
       ${pkgs.socat}/bin/socat \
-        TCP-LISTEN:${toString localPort},fork,bind=127.0.0.1,reuseaddr \
+        TCP-LISTEN:"$proxy_port",fork,bind=127.0.0.1,reuseaddr \
         UNIX-CONNECT:/run/harness-jail/proxy.sock \
         </dev/null >/dev/null 2>&1 &
       relay_pid=$!
@@ -243,13 +273,13 @@ in {
       # this reserved name) proves the relay reached the host proxy.
       readiness_host=harness-jail-readiness.invalid
       ready=0
-      for _ in {1..100}; do
+      for probe in {1..100}; do
         response=$(
           ${pkgs.coreutils}/bin/printf \
             'GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' \
             "$readiness_host" "$readiness_host" \
             | ${pkgs.coreutils}/bin/timeout 1 \
-              ${pkgs.socat}/bin/socat - TCP:127.0.0.1:${toString localPort} \
+              ${pkgs.socat}/bin/socat - TCP:127.0.0.1:"$proxy_port" \
               2>/dev/null || true
         )
         case "$response" in
@@ -295,7 +325,8 @@ in {
       enabled
       filterFile
       hostSetup
-      proxyEnv
+      noProxyEnv
+      proxyEnvNames
       relayScript
       ;
   };

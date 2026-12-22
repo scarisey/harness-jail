@@ -33,11 +33,16 @@ network access you allow.
 By default the sandbox:
 
 - starts from an empty environment;
-- exposes no host home directory and no host credentials;
+- does not mount the host home directory; note that `/etc/nix/nix.conf` is
+  mounted by default and may contain access tokens (disable it with
+  `mountNixConf = false`);
 - sees the Nix store read-only and a throwaway `/tmp`;
-- has no network access;
+- has no network access, although host resolver, hosts, name-service, and OS
+  metadata files are mounted read-only (see
+  [Default mounts](#default-mounts));
 - has a dedicated, persistent `homeDir` bind-mounted read-write;
-- has read-only access to the host Nix daemon socket and `nix.conf`;
+- has read-only access to the host Nix daemon socket and, by default,
+  `nix.conf`;
 - includes `nix` and `devenv` so `devenv shell` can run inside the sandbox.
 
 Network access and extra host paths are opt-in.
@@ -91,6 +96,13 @@ Import the module and configure it in `devenv.nix`:
 run. The project root is mounted read-write automatically, so agents can edit
 the current project.
 
+> **Warning:** Because the project root is writable inside the sandbox, the
+> agent can modify files that will later be executed **outside** the sandbox
+> with your user privileges: `devenv.nix`, lockfiles, `.git/hooks`, build
+> scripts, `Makefile`, and so on. Inspect `git diff` before running
+> `devenv shell`, `git commit`, or project scripts outside the sandbox, and
+> keep secrets outside writable project paths when possible.
+
 Run the wrapper with:
 
 ```sh
@@ -120,13 +132,13 @@ cd my-agent
 devenv shell -- harness --version
 ```
 
-The template asks for the project name and optional override for the `opencode`
-devenv input URL. `harness-jail` is always taken from
-`github:scarisey/harness-jail`. It creates:
+The template asks only for the project name. `harness-jail` is always taken
+from `github:scarisey/harness-jail`, and `opencode` comes from nixpkgs as
+`pkgs.opencode` (there is no separate `opencode` input). It creates:
 
-- `devenv.yaml` — devenv inputs for `harness-jail` and `opencode`;
+- `devenv.yaml` — devenv inputs for `nixpkgs` and `harness-jail`;
 - `devenv.nix` — imports `harness-jail` and configures the sandbox for
-  `opencode`;
+  `pkgs.opencode`;
 - `.home/.gitkeep` — the persistent sandbox home directory.
 
 Commit the generated `devenv.lock` after the first `devenv shell` to pin the
@@ -151,17 +163,39 @@ the environment is cleared, `HOME` is set to this directory, so application
 state stored there persists between runs. In devenv it defaults to `.home`
 under the local project root.
 
-Apart from the sandbox plumbing (`/nix/store`, the Nix daemon socket and
-`nix.conf`, `/dev`, `/proc`, `/tmp`, and the resolver and CA files), only
-`homeDir`, `readWritePaths`, the devenv project root, and explicit
-`readOnlyPaths` are exposed. The host home directory and its credentials are not
-visible unless you explicitly mount them. The project root is mounted read-write
-automatically in devenv.
-
 The sandbox also gets a temporary writable `/tmp` (a tmpfs), discarded when the
 sandbox exits, unless you mount a host path there. To use a different in-sandbox
 home, set `services.harness-jail.environment.HOME` and make sure that directory
 is reachable through `homeDir`, `readOnlyPaths`, or `readWritePaths`.
+
+#### Default mounts
+
+The wrapper mounts the following paths in addition to any explicit
+configuration:
+
+| Path | Mode | Notes |
+| --- | --- | --- |
+| `/nix/store` | read-only | Nix store closure. |
+| `/nix/var/nix/daemon-socket` | read-only, if present | Host Nix daemon socket; this is a deliberate privilege grant. |
+| `/etc/nix/nix.conf` | read-only, if present | Host Nix configuration; may contain `access-tokens` or other secrets. Disable with `mountNixConf = false`. |
+| `/etc/resolv.conf`, `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/os-release` | read-only, if present | Host network, DNS, name-service, and OS metadata, exposed even when networking is disabled. |
+| `/etc/ssl/certs/ca-certificates.crt` | read-only | Nix CA bundle; host custom CAs are not included. |
+| `/dev`, `/proc` | new filesystems | Minimal device and process views. |
+| `/tmp` | writable tmpfs | Discarded when the sandbox exits. |
+| `/bin/sh`, `/usr/bin/env` | symlinks | Point to Nix store binaries, not to host `/bin` or `/usr`. |
+| `homeDir` | read-write | Persistent sandbox home. |
+| devenv project root, `readWritePaths` | read-write | The project root is automatic in devenv; extra paths are opt-in. |
+| `readOnlyPaths` | read-only | Explicit host paths. |
+| `/run/harness-jail/proxy.sock` | read-only, filtering only | The only network path out of the sandbox when filtering is enabled. |
+| `environmentFile` | empty read-only bind | Masks the file at its original path inside the sandbox. |
+
+The host home directory is not visible unless you explicitly mount it. Keep in
+mind that the writable project root lets the agent modify files that will be
+executed outside the sandbox on your next `devenv shell`, `git commit`, or build
+command. Review `git diff` before running those commands, and keep secrets
+outside writable mounts: masking `environmentFile` prevents reading it inside the
+sandbox but does not prevent modification through another writable path or
+copy.
 
 ### Environment variables
 
@@ -190,12 +224,19 @@ Set `clearEnv = false` to inherit the host environment. In that case there is no
 default `HOME` override.
 
 `environmentFile` points to a shell-compatible file that is read at runtime and
-is not copied into the Nix store. The file is sourced outside the sandbox and
-then masked at its original path inside the sandbox, so the sandboxed process
-cannot read it even when it lives under `homeDir`, `readWritePaths`, or the
-devenv root. The file must be readable by the user or service that runs the
-harness. A symlink or duplicate copy under another mounted path is still
-readable; store secrets outside mounted paths when possible.
+is not copied into the Nix store. With `clearEnv = true`, it is sourced in an
+intermediate shell where `HOME` is initialized to `homeDir` and `PATH` contains
+the wrapped package and `extraPackages`. Host environment variables are not
+available while it is sourced. The file can use `$HOME` and `$PATH`, and can
+override both for the sandbox; explicit `environment` values still win. With
+`clearEnv = false`, it sees the inherited host environment.
+
+The file is sourced outside the sandbox and then masked at its original path
+inside the sandbox, so the sandboxed process cannot read it even when it lives
+under `homeDir`, `readWritePaths`, or the devenv root. The file must be readable
+by the user or service that runs the harness. A symlink or duplicate copy under
+another mounted path is still readable; store secrets outside mounted paths when
+possible.
 
 ### Network and certificates
 
@@ -270,6 +311,12 @@ reach at that address. Loopback is excluded from the proxy by default; if you
 set `networkFilter.noProxy = []` and allowlist `127.0.0.1`, every host-local
 port becomes reachable through the proxy.
 
+The port used by the in-sandbox relay and the host-side proxy is chosen
+dynamically on each invocation (a high unprivileged port), and the `*_PROXY`
+variables are built from that same runtime value, so nothing relies on a fixed
+port such as `8888`. The host proxy address and port are retried if startup
+collides with another listener.
+
 The host-side proxy listens on a random `127.x.y.z` address without
 authentication, so on a shared host any local user can connect to it. They
 cannot reach destinations outside the allowlist, but they can use it for the
@@ -279,8 +326,10 @@ allowlisted destinations and for allowlisted host-local services. Restrict
 `networkFilter.patterns` requires `enableNetwork = true`. An empty list disables
 filtering and restores normal `enableNetwork` behavior.
 
-Even with networking disabled, the sandbox mounts `/etc/resolv.conf` and the Nix
-CA bundle at `/etc/ssl/certs/ca-certificates.crt`. The host's custom CA
+Even with networking disabled, the sandbox mounts `/etc/resolv.conf`,
+`/etc/hosts`, `/etc/nsswitch.conf`, `/etc/os-release`, and the Nix CA bundle at
+`/etc/ssl/certs/ca-certificates.crt`. Those files reveal host network, DNS, and
+OS metadata; see [Default mounts](#default-mounts). The host's custom CA
 certificates are not included. If you need them, mount a bundle with
 `readOnlyPaths` and point `SSL_CERT_FILE` at it.
 
@@ -295,7 +344,7 @@ bash coreutils gnugrep gnused gawk findutils diffutils gnutar gzip which git cur
 The devenv module additionally provides `nix` and `devenv` on `PATH`.
 
 `/bin/sh` and `/usr/bin/env` are symlinked to Nix binaries. Apart from the
-resolver, Nix configuration, and CA files described above, no host `/usr`,
+mounted files listed in [Default mounts](#default-mounts), no host `/usr`,
 `/bin`, or `/etc` contents are exposed, and no setuid binaries are available.
 
 ## Using `devenv shell` inside the sandbox
@@ -305,7 +354,10 @@ sandbox and mounts:
 
 - `/nix/store` read-only;
 - `/nix/var/nix/daemon-socket` read-only, when it exists;
-- `/etc/nix/nix.conf` read-only, when it exists.
+- `/etc/nix/nix.conf` read-only, when it exists, unless
+  `mountNixConf = false`. The host file can contain `access-tokens`; disabling
+  it keeps `NIX_REMOTE` and `NIX_CONFIG` from the module, and additional
+  settings can be passed through `environment.NIX_CONFIG`.
 
 It also defaults `NIX_REMOTE` to `daemon` and enables flakes through
 `NIX_CONFIG`, so the project can be evaluated from inside the jail:
@@ -337,6 +389,12 @@ services.harness-jail.enableNetwork = true;
 > not use this module's automatic Nix bindings for that project (or remove the
 > daemon-socket bind from `modules/harness/sandbox.nix`).
 
+> **Security note (project files):** The writable project root is also a
+> privilege boundary issue. Files changed by the agent, such as `devenv.nix`,
+> lockfiles, `.git/hooks`, or build scripts, can execute outside the sandbox
+> with your user privileges on the next `devenv shell`, `git commit`, or build.
+> Inspect `git diff` before running those commands outside the sandbox.
+
 ## Module reference
 
 ### `services.harness-jail`
@@ -358,8 +416,9 @@ Available as `devenvModules.harness-jail`.
 | `readOnlyPaths` | list of path | `[]` | Host paths mounted read-only at the same path. |
 | `readWritePaths` | list of path | `[]` | Host paths mounted read-write at the same path. |
 | `clearEnv` | bool | `true` | Discard the host environment. |
+| `mountNixConf` | bool | `true` | Mount host `/etc/nix/nix.conf` read-only. It may contain tokens; set to `false` to omit it. |
 | `environment` | attrs of string | `{}` | Environment variables set in the sandbox. |
-| `environmentFile` | string or null | `null` | Runtime env file sourced by the wrapper and masked inside the sandbox. |
+| `environmentFile` | string or null | `null` | Runtime env file sourced with `HOME` and base `PATH` when `clearEnv = true`, then masked inside the sandbox. |
 | `homeDir` | path | `<project>/.home` | Persistent home directory. Cannot be null. |
 
 ## Packages and overlay
@@ -497,8 +556,9 @@ Then run `agent` instead of `harness`.
 
 ### Run `devenv shell` inside the sandbox
 
-The module already provides `nix`, `devenv`, the daemon socket, `nix.conf`, and
-a persistent `HOME`, so no extra configuration is needed for the basic case.
+The module already provides `nix`, `devenv`, the daemon socket, `nix.conf`
+(unless disabled with `mountNixConf = false`), and a persistent `HOME`, so no
+extra configuration is needed for the basic case.
 For example, with a project tool exposed through `devenv shell`:
 
 ```nix
@@ -641,7 +701,7 @@ sandbox home is the repository's `.home` directory.
 # Run the sandboxed agent against this repository
 harness
 
-# Evaluate and run the static checks
+# Evaluate and run the checks (including the NixOS VM integration test)
 NIXPKGS_ALLOW_UNFREE=1 nix flake check --impure
 
 # Build the package
@@ -658,7 +718,12 @@ nix fmt
 The `updateShell` includes `nix`, `curl`, `jq`, `nodejs_latest`, `python3`, and
 `uv`, and prints the available `update.sh` scripts.
 
-The flake's checks cover network-filter behavior and run on Linux.
+The flake's checks run on Linux. They include static network-filter checks and a
+NixOS VM integration check covering allowlisted and denied hosts, `CONNECT`
+ports, direct-access blocking, `NO_PROXY`, `environmentFile` with `HOME`/`PATH`,
+the dynamic proxy port, `mountNixConf`, and host proxy cleanup. `nix flake check`
+on pull requests currently only evaluates them (`--no-build`); the VM check runs
+on pushes and manual runs.
 
 ## License
 

@@ -39,6 +39,8 @@ in {
       ++ [cfg.homeDir]
     ));
 
+    basePath = makeBinPath (cfg.extraPackages ++ [cfg.package]);
+
     # The wrapped CLI gets the sandbox PATH; the wrapper only needs to locate
     # the executable.
     wrapper = pkgs.writeShellScriptBin cfg.wrapperName ''
@@ -46,6 +48,7 @@ in {
       exec ${escapeShellArg cfg.command} "$@"
     '';
     wrappedCommand = "${wrapper}/bin/${cfg.wrapperName}";
+    wrappedArgs = [wrappedCommand] ++ cfg.args;
 
     prefixArgs =
       [
@@ -61,7 +64,7 @@ in {
       # Lets nested `devenv shell` talk to the host Nix daemon. The socket
       # directory is read-only; the client only connects to the socket.
       ++ bindSame "--ro-bind-try" "/nix/var/nix/daemon-socket"
-      ++ bindSame "--ro-bind-try" "/etc/nix/nix.conf"
+      ++ optionals cfg.mountNixConf (bindSame "--ro-bind-try" "/etc/nix/nix.conf")
       ++ bindSame "--ro-bind-try" "/etc/resolv.conf"
       ++ bindSame "--ro-bind-try" "/etc/hosts"
       ++ bindSame "--ro-bind-try" "/etc/nsswitch.conf"
@@ -74,7 +77,7 @@ in {
     # HOME is intentionally absent: it is emitted separately so the env file
     # can override it, while cfg.environment still takes precedence.
     defaultEnv = optionalAttrs cfg.clearEnv {
-      PATH = makeBinPath (cfg.extraPackages ++ [cfg.package]);
+      PATH = basePath;
       SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
       REQUESTS_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
       CURL_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
@@ -84,11 +87,6 @@ in {
       bindAll "--ro-bind" readOnlyPaths
       ++ bindAll "--bind" readWritePaths
       ++ optional (cfg.enableNetwork && !proxy.enabled) "--share-net";
-
-    commandArgs =
-      if proxy.enabled
-      then [proxy.relayScript wrappedCommand] ++ cfg.args
-      else [wrappedCommand] ++ cfg.args;
 
     # The wrapper sources the file outside the sandbox. Mask it afterwards so
     # a process inside cannot read the secrets from a mounted directory.
@@ -106,7 +104,7 @@ in {
     envFlags =
       optionalString cfg.clearEnv " -i"
       + " HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS=\"\${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}\""
-      + optionalString proxy.enabled " HARNESS_JAIL_PROXY_DIR=\"$HARNESS_JAIL_PROXY_DIR\"";
+      + optionalString proxy.enabled " HARNESS_JAIL_PROXY_DIR=\"$HARNESS_JAIL_PROXY_DIR\" HARNESS_JAIL_PROXY_PORT=\"$HARNESS_JAIL_PROXY_PORT\"";
 
     # Sourcing the env file here (rather than in the outer script) lets the
     # same inner script handle both clearEnv modes.
@@ -118,10 +116,19 @@ in {
       unset HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS
       ${optionalString proxy.enabled ''
         proxy_dir=$HARNESS_JAIL_PROXY_DIR
-        unset HARNESS_JAIL_PROXY_DIR
+        proxy_port=$HARNESS_JAIL_PROXY_PORT
+        unset HARNESS_JAIL_PROXY_DIR HARNESS_JAIL_PROXY_PORT
       ''}
       # Keep internal paths out of reach of environmentFile.
-      readonly sandbox_home${optionalString proxy.enabled " proxy_dir"} runtime_rw_paths
+      readonly sandbox_home${optionalString proxy.enabled " proxy_dir proxy_port"} runtime_rw_paths
+
+      ${optionalString cfg.clearEnv ''
+        # environmentFile is sourced as a normal shell file: expose the
+        # sandbox home and base PATH instead of leaving both empty. The file
+        # may override them; cfg.environment still takes precedence below.
+        export HOME="$sandbox_home"
+        export PATH=${escapeShellArg basePath}
+      ''}
 
       ${optionalString (cfg.environmentFile != null) ''
         set -a
@@ -161,12 +168,25 @@ in {
       bwrap_args+=(${escapeShellArgs (setenvArgs cfg.environment)})
       ${optionalString proxy.enabled ''
         # Proxy variables come last so inherited, file, and explicit values
-        # cannot accidentally point the sandbox at a different proxy.
-        bwrap_args+=(${escapeShellArgs (setenvArgs proxy.proxyEnv)})
+        # cannot accidentally point the sandbox at a different proxy. Their
+        # URL uses the dynamically selected relay port.
+        proxy_url="http://127.0.0.1:$proxy_port"
+        for proxy_var in ${escapeShellArgs proxy.proxyEnvNames}; do
+          bwrap_args+=(--setenv "$proxy_var" "$proxy_url")
+        done
+        bwrap_args+=(${escapeShellArgs (setenvArgs proxy.noProxyEnv)})
       ''}
       bwrap_args+=(${escapeShellArgs suffixArgs})
       bwrap_args+=(${escapeShellArgs maskArgs})
-      bwrap_args+=(-- ${escapeShellArgs commandArgs} "$@")
+      ${
+        if proxy.enabled
+        then ''
+          bwrap_args+=(-- ${escapeShellArg (toString proxy.relayScript)} "$proxy_port" ${escapeShellArgs wrappedArgs} "$@")
+        ''
+        else ''
+          bwrap_args+=(-- ${escapeShellArgs wrappedArgs} "$@")
+        ''
+      }
 
       exec ${pkgs.bubblewrap}/bin/bwrap "''${bwrap_args[@]}"
     '';
