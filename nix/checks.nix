@@ -2,6 +2,9 @@
   networkFilter = import ./modules/harness/network-filter.nix {
     inherit (pkgs) lib pkgs;
   };
+  sandbox = import ./modules/harness/sandbox.nix {
+    inherit (pkgs) lib pkgs;
+  };
   filterFile =
     (networkFilter.mk {
       cfg = {
@@ -54,8 +57,33 @@
   verticalTab = builtins.fromJSON ''"\u000b"'';
   formFeed = builtins.fromJSON ''"\u000c"'';
   longPattern = pkgs.lib.concatStrings (pkgs.lib.genList (_: "a") 256);
-in
-  pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+  runtimeCfg = {
+    wrapperName = "harness";
+    package = pkgs.hello;
+    command = "hello";
+    extraPackages = [];
+    args = [];
+    enableNetwork = false;
+    networkFilter = {
+      patterns = [];
+      connectPorts = [443];
+      noProxy = ["localhost" "127.0.0.1" "::1"];
+    };
+    readOnlyPaths = [];
+    readWritePaths = [];
+    clearEnv = true;
+    mountNixConf = true;
+    environment = {};
+    environmentFile = null;
+    homeDir = "/tmp/harness-home";
+  };
+  runtimeBwrapEnabled = sandbox.mkBwrapCommand {
+    cfg = runtimeCfg;
+    allowRuntimeReadWritePaths = true;
+  };
+  runtimeBwrapDefault = sandbox.mkBwrapCommand {cfg = runtimeCfg;};
+
+  fastChecks = {
     harness-network-filter-glob = pkgs.runCommand "harness-network-filter-glob" {} ''
       diff -u ${expectedFilter} ${filterFile}
       touch $out
@@ -87,6 +115,20 @@ in
           };
         }).noProxyEnv.NO_PROXY
       } = ""
+      # Entries are only used and validated when filtering is enabled.
+      test ${
+        pkgs.lib.escapeShellArg
+        (networkFilter.mk {
+          cfg = {
+            enableNetwork = false;
+            networkFilter = {
+              patterns = [];
+              connectPorts = [];
+              noProxy = ["bad,host" "has space"];
+            };
+          };
+        }).noProxyEnv.NO_PROXY
+      } = "bad,host,has space"
       touch $out
     '';
     harness-network-filter-host-env = pkgs.runCommand "harness-network-filter-host-env" {} ''
@@ -144,5 +186,31 @@ in
       grep -q 'TCP:127.0.0.1:"$proxy_port"' ${filterImpl.relayScript}
       touch $out
     '';
-    harness-jail-integration = import ./tests/integration.nix {inherit pkgs;};
-  }
+    harness-runtime-read-write-paths = pkgs.runCommand "harness-runtime-read-write-paths" {} ''
+      # Only opt-in wrappers receive the runtime read-write path variable and
+      # emit the mount loop. Default wrappers ignore an inherited value.
+      grep -q 'HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS' ${runtimeBwrapEnabled}
+      ! grep -q 'HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS' ${runtimeBwrapDefault}
+      enabled_inner=$(grep -oE '/nix/store/[^ ]+bwrap-harness-inner' ${runtimeBwrapEnabled} | head -n 1)
+      default_inner=$(grep -oE '/nix/store/[^ ]+bwrap-harness-inner' ${runtimeBwrapDefault} | head -n 1)
+      test -n "$enabled_inner"
+      test -n "$default_inner"
+      grep -q 'runtime_rw_paths' "$enabled_inner"
+      ! grep -q 'runtime_rw_paths' "$default_inner"
+      grep -q 'unset HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS' "$enabled_inner"
+      grep -q 'unset HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS' "$default_inner"
+      touch $out
+    '';
+  };
+in
+  pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (fastChecks
+    // {
+      harness-jail-integration = import ./tests/integration.nix {inherit pkgs;};
+      harness-jail-fast-checks = pkgs.linkFarm "harness-jail-fast-checks" (
+        map (name: {
+          inherit name;
+          path = fastChecks.${name};
+        })
+        (builtins.attrNames fastChecks)
+      );
+    })

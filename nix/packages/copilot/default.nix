@@ -35,6 +35,9 @@ in
       inherit (platform) sha256;
     };
 
+    # The upstream binary is a Node single-executable application (SEA).
+    # Auto-patching it adds an RPATH that breaks the SEA layout, so patchelf is
+    # invoked manually below to set only the interpreter.
     dontAutoPatchelf = true;
 
     nativeBuildInputs = lib.optionals isLinux [patchelf makeWrapper];

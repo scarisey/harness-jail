@@ -48,6 +48,10 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           nix flake check --impure --accept-flake-config --no-build
+      - name: Run fast checks on pull requests
+        if: github.event_name == 'pull_request'
+        run: |
+          nix build --impure --accept-flake-config .#checks.x86_64-linux.harness-jail-fast-checks
       - name: Run checks
         if: github.event_name != 'pull_request'
         run: |

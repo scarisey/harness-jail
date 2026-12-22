@@ -1,4 +1,13 @@
-{pkgs, ...}: {
+{
+  inputs,
+  pkgs,
+  ...
+}: {
+  imports = [
+    inputs.harness-flake.devenvModules.harness-jail
+  ];
+  # Listed for the outer devenv shell; the sandbox gets the package from
+  # services.harness-jail.package.
   packages = with pkgs; [
     opencode
   ];

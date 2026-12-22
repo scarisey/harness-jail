@@ -36,6 +36,19 @@ pkgs.testers.nixosTest {
         exec ${sandbox.mkBwrapCommand {inherit cfg;}} "$@"
       '';
 
+    runtimeAllowedCheck = pkgs.writeShellScriptBin "harness-jail-runtime-allowed-check" ''
+      set -eu
+      test -f /home/alice/runtime-rw/marker
+      test "$(cat /home/alice/runtime-rw/marker)" = "runtime"
+      touch /home/alice/runtime-rw/written-inside
+      test -z "''${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}"
+    '';
+    runtimeIgnoredCheck = pkgs.writeShellScriptBin "harness-jail-runtime-ignored-check" ''
+      set -eu
+      test ! -e /home/alice/runtime-rw/marker
+      test -z "''${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}"
+    '';
+
     filteredCheck = pkgs.writeShellScriptBin "harness-jail-filtered-check" ''
       set -eu
 
@@ -183,13 +196,47 @@ pkgs.testers.nixosTest {
 
     filteredWrapper = mkWrapper "harness-jail-filtered" filteredCfg;
     noNixConfWrapper = mkWrapper "harness-jail-no-nix-conf" noNixConfCfg;
+
+    runtimeAllowedCfg =
+      baseCfg
+      // {
+        package = runtimeAllowedCheck;
+        command = "harness-jail-runtime-allowed-check";
+        extraPackages = [pkgs.bashNonInteractive pkgs.coreutils];
+      };
+    runtimeIgnoredCfg =
+      baseCfg
+      // {
+        package = runtimeIgnoredCheck;
+        command = "harness-jail-runtime-ignored-check";
+        extraPackages = [pkgs.bashNonInteractive pkgs.coreutils];
+        clearEnv = false;
+      };
+    runtimeAllowedWrapper = pkgs.writeShellScriptBin "harness-jail-runtime-allowed" ''
+      HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS="/home/alice/runtime-rw" \
+        exec ${sandbox.mkBwrapCommand {
+        cfg = runtimeAllowedCfg;
+        allowRuntimeReadWritePaths = true;
+      }} "$@"
+    '';
+    runtimeIgnoredWrapper = pkgs.writeShellScriptBin "harness-jail-runtime-ignored" ''
+      HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS="/home/alice/runtime-rw" \
+        exec ${sandbox.mkBwrapCommand {cfg = runtimeIgnoredCfg;}} "$@"
+    '';
   in {
     virtualisation = {
       memorySize = 2048;
       cores = 2;
     };
 
-    environment.systemPackages = [filteredWrapper noNixConfWrapper pkgs.findutils pkgs.procps];
+    environment.systemPackages = [
+      filteredWrapper
+      noNixConfWrapper
+      runtimeAllowedWrapper
+      runtimeIgnoredWrapper
+      pkgs.findutils
+      pkgs.procps
+    ];
 
     environment.etc."harness-jail-test.env".text = ''
       export FROM_FILE_HOME="$HOME"
@@ -237,6 +284,14 @@ pkgs.testers.nixosTest {
 
     machine.succeed("su - alice -c 'harness-jail-filtered'")
     machine.succeed("su - alice -c 'harness-jail-no-nix-conf'")
+
+    # The runtime read-write path variable only works for opt-in wrappers and
+    # is always removed from the sandbox environment.
+    machine.succeed("install -d -o alice /home/alice/runtime-rw")
+    machine.succeed("echo runtime > /home/alice/runtime-rw/marker && chown alice /home/alice/runtime-rw/marker")
+    machine.succeed("su - alice -c 'harness-jail-runtime-allowed'")
+    machine.succeed("test -f /home/alice/runtime-rw/written-inside")
+    machine.succeed("su - alice -c 'harness-jail-runtime-ignored'")
 
     # Cleanup must remove the host-side proxy processes and their runtime
     # directory once the harness exits.

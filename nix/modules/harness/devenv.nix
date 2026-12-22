@@ -5,20 +5,11 @@
   ...
 }: let
   optionsModule = import ./options.nix {inherit config lib pkgs;};
+  defaultsModule = import ./defaults.nix {inherit lib pkgs;};
   sandbox = import ./sandbox.nix {inherit lib pkgs;};
   cfg = config.services.harness-jail;
 
-  effectiveCfg =
-    cfg
-    // {
-      extraPackages = lib.unique (cfg.extraPackages ++ [pkgs.nix pkgs.devenv]);
-      environment =
-        cfg.environment
-        // {
-          NIX_REMOTE = cfg.environment.NIX_REMOTE or "daemon";
-          NIX_CONFIG = cfg.environment.NIX_CONFIG or "experimental-features = nix-command flakes";
-        };
-    };
+  effectiveCfg = defaultsModule.withDevenvRuntime cfg;
 
   bwrapCommand = sandbox.mkBwrapCommand {
     cfg = effectiveCfg;
