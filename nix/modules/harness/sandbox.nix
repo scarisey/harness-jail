@@ -2,8 +2,8 @@
   lib,
   pkgs,
 }: let
-  inherit (lib) concatMap escapeShellArg escapeShellArgs makeBinPath;
-  inherit (lib) optional optionalAttrs optionalString optionals unique;
+  inherit (lib) any concatMap escapeShellArg escapeShellArgs filter hasPrefix makeBinPath;
+  inherit (lib) optional optionalAttrs optionalString optionals removeSuffix unique;
 
   # ["--setenv" NAME VALUE, ...] for every attribute in the set.
   setenvArgs = attrs:
@@ -89,11 +89,38 @@ in {
       ++ bindAll "--bind" readWritePaths
       ++ optional (cfg.enableNetwork && !proxy.enabled) "--share-net";
 
+    # Mask the audit log and its rotation generations so the sandbox cannot
+    # read, tamper with, or delete them. These paths only need masking when
+    # they fall under a host directory visible inside the sandbox.
+    normalizeRoot = root:
+      if root == "/"
+      then "/"
+      else removeSuffix "/" root;
+    isUnderRoot = root: path: let
+      normalized = normalizeRoot root;
+    in
+      normalized == "/" || path == normalized || hasPrefix "${normalized}/" path;
+    visibleRoots =
+      readOnlyPaths
+      ++ readWritePaths
+      ++ [
+        "/nix/store"
+        "/nix/var/nix/daemon-socket"
+        "/etc/resolv.conf"
+        "/etc/hosts"
+        "/etc/nsswitch.conf"
+        "/etc/os-release"
+        "/etc/ssl/certs/ca-certificates.crt"
+      ]
+      ++ optional cfg.mountNixConf "/etc/nix/nix.conf";
+    logMaskPaths = unique (filter (path: any (root: isUnderRoot root path) visibleRoots) proxy.logPaths);
+
     # The wrapper sources the file outside the sandbox. Mask it afterwards so
     # a process inside cannot read the secrets from a mounted directory.
     maskArgs =
       optionals (cfg.environmentFile != null)
-      (bind "--ro-bind" (toString pkgs.emptyFile) cfg.environmentFile);
+      (bind "--ro-bind" (toString pkgs.emptyFile) cfg.environmentFile)
+      ++ concatMap (bind "--ro-bind" (toString pkgs.emptyFile)) logMaskPaths;
 
     homeDirSetup = ''
       umask 077
@@ -210,7 +237,31 @@ in {
         # Forward termination to the harness; its exit interrupts wait and the
         # EXIT trap cleans up the host-side proxy processes.
         trap 'kill -TERM "$harness_pid" 2>/dev/null || true' TERM INT
-        wait "$harness_pid"
+        ${
+          if proxy.loggingEnabled
+          then ''
+            # Also watch the audit log helper. If it exits while the harness is
+            # still running, audit entries would be lost silently, so stop the
+            # harness and fail instead.
+            set +e
+            wait -n "$harness_pid" "$HARNESS_JAIL_LOG_HELPER_PID"
+            if ! ${pkgs.coreutils}/bin/kill -0 "$HARNESS_JAIL_LOG_HELPER_PID" 2>/dev/null \
+              && ${pkgs.coreutils}/bin/kill -0 "$harness_pid" 2>/dev/null; then
+              echo "harness-jail: audit log helper exited unexpectedly" >&2
+              ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/audit-helper.log" >&2 || true
+              ${pkgs.coreutils}/bin/kill -TERM "$harness_pid" 2>/dev/null || true
+              wait "$harness_pid" 2>/dev/null || true
+              exit 1
+            fi
+            wait "$harness_pid"
+            status=$?
+            set -e
+            exit "$status"
+          ''
+          else ''
+            wait "$harness_pid"
+          ''
+        }
       ''}
       ${optionalString (!proxy.enabled) ''
         exec ${pkgs.coreutils}/bin/env${envFlags} \

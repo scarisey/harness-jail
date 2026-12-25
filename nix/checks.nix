@@ -40,7 +40,21 @@
       };
     };
   };
+  logFilterImpl = networkFilter.mk {
+    cfg = {
+      enableNetwork = true;
+      networkFilter = {
+        patterns = ["example.com" "*.example.com"];
+        connectPorts = [443 8443];
+        noProxy = [];
+        logFile = "/var/log/harness-jail/audit.log";
+        logMaxBytes = 2048;
+        logMaxFiles = 2;
+      };
+    };
+  };
   hostSetupFile = pkgs.writeText "harness-jail-host-setup" filterImpl.hostSetup;
+  hostSetupFileLog = pkgs.writeText "harness-jail-host-setup-log" logFilterImpl.hostSetup;
   patternRejected = pattern: let
     result = builtins.tryEval ((networkFilter.mk {
       cfg = {
@@ -57,6 +71,15 @@
   verticalTab = builtins.fromJSON ''"\u000b"'';
   formFeed = builtins.fromJSON ''"\u000c"'';
   longPattern = pkgs.lib.concatStrings (pkgs.lib.genList (_: "a") 256);
+  logConfigRejected = networkFilterCfg: let
+    result = builtins.tryEval ((networkFilter.mk {
+      cfg = {
+        enableNetwork = true;
+        networkFilter = networkFilterCfg;
+      };
+    }).hostSetup);
+  in
+    !result.success;
   runtimeCfg = {
     wrapperName = "harness";
     package = pkgs.hello;
@@ -68,6 +91,9 @@
       patterns = [];
       connectPorts = [443];
       noProxy = ["localhost" "127.0.0.1" "::1"];
+      logFile = null;
+      logMaxBytes = 1048576;
+      logMaxFiles = 5;
     };
     readOnlyPaths = [];
     readWritePaths = [];
@@ -82,6 +108,31 @@
     allowRuntimeReadWritePaths = true;
   };
   runtimeBwrapDefault = sandbox.mkBwrapCommand {cfg = runtimeCfg;};
+  logMaskCfg =
+    runtimeCfg
+    // {
+      enableNetwork = true;
+      networkFilter =
+        runtimeCfg.networkFilter
+        // {
+          patterns = ["example.com"];
+          logFile = "/tmp/project/.harness/audit.log";
+          logMaxBytes = 1024;
+          logMaxFiles = 2;
+        };
+      readWritePaths = ["/tmp/project"];
+    };
+  logOutsideCfg =
+    logMaskCfg
+    // {
+      networkFilter =
+        logMaskCfg.networkFilter
+        // {
+          logFile = "/var/log/harness-jail/audit.log";
+        };
+    };
+  logMaskBwrap = sandbox.mkBwrapCommand {cfg = logMaskCfg;};
+  logOutsideBwrap = sandbox.mkBwrapCommand {cfg = logOutsideCfg;};
 
   fastChecks = {
     harness-network-filter-glob = pkgs.runCommand "harness-network-filter-glob" {} ''
@@ -147,10 +198,88 @@
       touch $out
     '';
     harness-network-filter-loglevel = pkgs.runCommand "harness-network-filter-loglevel" {} ''
-      # Denied requests are logged at Notice; keep the log bounded by not
-      # logging them.
+      # Without an audit log, denied requests are logged at Notice; keep the
+      # log bounded by not logging them.
       grep -q 'LogLevel Warning' ${hostSetupFile}
       ! grep -q 'LogLevel Notice' ${hostSetupFile}
+      ! grep -q 'tinyproxy.fifo' ${hostSetupFile}
+      touch $out
+    '';
+    harness-network-filter-audit-log-config = pkgs.runCommand "harness-network-filter-audit-log-config" {} ''
+      grep -Fq 'LogLevel Info' ${hostSetupFileLog}
+      ! grep -Fq 'LogLevel Warning' ${hostSetupFileLog}
+      grep -Fq 'tinyproxy.fifo' ${hostSetupFileLog}
+      grep -Fq -- '--preflight' ${hostSetupFileLog}
+      grep -Fq 'audit-helper.log' ${hostSetupFileLog}
+      test ${
+        pkgs.lib.escapeShellArg (builtins.concatStringsSep "," logFilterImpl.logPaths)
+      } = "/var/log/harness-jail/audit.log,/var/log/harness-jail/audit.log.1,/var/log/harness-jail/audit.log.2"
+      touch $out
+    '';
+    harness-network-filter-audit-log-validation =
+      if
+        logConfigRejected {
+          patterns = [];
+          connectPorts = [443];
+          noProxy = [];
+          logFile = "/tmp/audit.log";
+        }
+        && logConfigRejected {
+          patterns = ["example.com"];
+          connectPorts = [443];
+          noProxy = [];
+          logFile = "audit.log";
+        }
+        && logConfigRejected {
+          patterns = ["example.com"];
+          connectPorts = [443];
+          noProxy = [];
+          logFile = "/";
+        }
+        && logConfigRejected {
+          patterns = ["example.com"];
+          connectPorts = [443];
+          noProxy = [];
+          logFile = "/tmp/audit.log";
+          logMaxBytes = 0;
+        }
+        && logConfigRejected {
+          patterns = ["example.com"];
+          connectPorts = [443];
+          noProxy = [];
+          logFile = "/tmp/audit.log";
+          logMaxFiles = -1;
+        }
+        && !(logConfigRejected {
+          patterns = ["example.com"];
+          connectPorts = [443];
+          noProxy = [];
+          logFile = null;
+          logMaxBytes = 0;
+          logMaxFiles = -1;
+        })
+        && !(logConfigRejected {
+          patterns = ["example.com"];
+          connectPorts = [443];
+          noProxy = [];
+          logFile = "/tmp/audit.log";
+          logMaxBytes = 1024;
+          logMaxFiles = 2;
+        })
+      then
+        pkgs.runCommand "harness-network-filter-audit-log-validation" {} ''
+          touch $out
+        ''
+      else throw "network filter audit log validation did not behave as expected";
+    harness-network-filter-audit-log-mask = pkgs.runCommand "harness-network-filter-audit-log-mask" {} ''
+      mask_inner=$(grep -oE '/nix/store/[^ ]+bwrap-harness-inner' ${logMaskBwrap} | head -n 1)
+      outside_inner=$(grep -oE '/nix/store/[^ ]+bwrap-harness-inner' ${logOutsideBwrap} | head -n 1)
+      test -n "$mask_inner"
+      test -n "$outside_inner"
+      for suffix in "" .1 .2; do
+        grep -Fq -- "--ro-bind ${pkgs.emptyFile} /tmp/project/.harness/audit.log$suffix" "$mask_inner"
+      done
+      ! grep -Fq -- '--ro-bind ${pkgs.emptyFile} /var/log/harness-jail/audit.log' "$outside_inner"
       touch $out
     '';
     harness-network-filter-pattern-validation =

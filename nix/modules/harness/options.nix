@@ -105,6 +105,44 @@ in {
       example = literalExpression "[443]";
     };
 
+    networkFilter.logFile = mkOption {
+      type = types.nullOr types.str;
+      default = defaults.networkFilter.logFile;
+      description = ''
+        Absolute host path to an opt-in JSON Lines audit log of network
+        requests. `null` disables the log.
+
+        Requires non-empty `networkFilter.patterns` so that requests pass
+        through the filtering proxy. The parent directory must already exist.
+        Entries record `scheme://host:port`, the allow/deny decision, and a
+        denial reason, never URL paths, queries, headers, or credentials.
+        The log is appended across sessions, rotated by size, and masked from
+        the sandbox when its path is visible inside it.
+      '';
+      example = "/var/log/harness-jail/audit.jsonl";
+    };
+
+    networkFilter.logMaxBytes = mkOption {
+      type = types.int;
+      default = defaults.networkFilter.logMaxBytes;
+      defaultText = literalExpression "1048576";
+      description = ''
+        Maximum size of the active audit log before rotation. Validated when
+        `logFile` is set.
+      '';
+    };
+
+    networkFilter.logMaxFiles = mkOption {
+      type = types.int;
+      default = defaults.networkFilter.logMaxFiles;
+      defaultText = literalExpression "5";
+      description = ''
+        Number of rotated audit log generations to keep, named
+        `<logFile>.1` through `<logFile>.N`. `0` keeps no rotated files.
+        Validated when `logFile` is set.
+      '';
+    };
+
     networkFilter.noProxy = mkOption {
       type = types.listOf types.str;
       default = defaults.networkFilter.noProxy;

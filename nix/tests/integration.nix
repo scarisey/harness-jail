@@ -21,6 +21,9 @@ pkgs.testers.nixosTest {
         patterns = [];
         connectPorts = [443];
         noProxy = ["localhost" "127.0.0.1" "::1"];
+        logFile = null;
+        logMaxBytes = 1048576;
+        logMaxFiles = 5;
       };
       readOnlyPaths = [];
       readWritePaths = [];
@@ -173,6 +176,74 @@ pkgs.testers.nixosTest {
       test -e /etc/hosts
     '';
 
+    auditRotateCheck = pkgs.writeShellScriptBin "harness-jail-audit-rotate-check" ''
+      # No network requests: this wrapper only exercises startup rotation.
+      :
+    '';
+
+    auditSleepCheck = pkgs.writeShellScriptBin "harness-jail-audit-sleep-check" ''
+      set -eu
+      : > "$HOME/sleep-ready"
+      exec sleep 60
+    '';
+
+    auditLogCheck = pkgs.writeShellScriptBin "harness-jail-audit-check" ''
+      set -eu
+
+      log_dir="$HOME/logs"
+      check_masked() {
+        for path in "$log_dir/audit.log" "$log_dir/audit.log.1" "$log_dir/audit.log.2"; do
+          if [ -e "$path" ]; then
+            test ! -s "$path"
+            if (printf 'x' >>"$path") 2>/dev/null; then
+              echo "audit log path is writable in sandbox: $path" >&2
+              exit 1
+            fi
+          fi
+        done
+      }
+
+      mode="''${1:-full}"
+      case "$mode" in
+        mask)
+          check_masked
+          ;;
+        append)
+          check_masked
+          ${pkgs.curl}/bin/curl -fsS \
+            "http://append.test:8000/index.html?token=appendsecret" >/dev/null
+          ;;
+        full)
+          check_masked
+          # Allowed HTTP with a path and query that must not be logged.
+          ${pkgs.curl}/bin/curl -fsS \
+            "http://allowed.test:8000/index.html?token=httpssecret" >/dev/null
+          # Denied host.
+          test "$(${pkgs.curl}/bin/curl -sS -o /dev/null -w '%{http_code}' \
+            "http://denied.test:8000/denied-path?token=deniedsecret")" = 403
+          # Allowed CONNECT.
+          ${pkgs.curl}/bin/curl --proxytunnel -fsS "http://allowed.test:443/" >/dev/null
+          # Denied CONNECT port.
+          if ${pkgs.curl}/bin/curl --proxytunnel -sS -o /dev/null \
+            "http://allowed.test:8000/index.html?token=portsecret" \
+            >/dev/null 2>/tmp/audit-connect-denied.err; then
+            echo "CONNECT to a port outside connectPorts unexpectedly succeeded" >&2
+            exit 1
+          fi
+          ${pkgs.gnugrep}/bin/grep -q '403' /tmp/audit-connect-denied.err
+          # Several allowed requests force audit log rotation.
+          for i in 1 2; do
+            ${pkgs.curl}/bin/curl -fsS \
+              "http://sub.allowed.test:8000/index.html?token=rot$i" >/dev/null
+          done
+          ;;
+        *)
+          echo "unknown audit check mode: $mode" >&2
+          exit 1
+          ;;
+      esac
+    '';
+
     filteredCfg =
       baseCfg
       // {
@@ -194,8 +265,79 @@ pkgs.testers.nixosTest {
         mountNixConf = false;
       };
 
+    auditLogCfg =
+      baseCfg
+      // {
+        package = auditLogCheck;
+        command = "harness-jail-audit-check";
+        extraPackages = [pkgs.bashNonInteractive pkgs.coreutils pkgs.curl pkgs.gnugrep];
+        enableNetwork = true;
+        networkFilter =
+          baseCfg.networkFilter
+          // {
+            patterns = ["allowed.test" "*.allowed.test" "append.test"];
+            logFile = "/home/alice/.harness-home/logs/audit.log";
+            logMaxBytes = 350;
+            logMaxFiles = 2;
+          };
+      };
+
+    logFailureCfg =
+      baseCfg
+      // {
+        package = pkgs.hello;
+        command = "hello";
+        enableNetwork = true;
+        networkFilter =
+          baseCfg.networkFilter
+          // {
+            patterns = ["allowed.test"];
+            logFile = "/home/alice/no-such-audit-dir/audit.log";
+            logMaxBytes = 1024;
+            logMaxFiles = 2;
+          };
+      };
+
+    auditRotateCfg =
+      baseCfg
+      // {
+        package = auditRotateCheck;
+        command = "harness-jail-audit-rotate-check";
+        extraPackages = [pkgs.bashNonInteractive pkgs.coreutils];
+        enableNetwork = true;
+        networkFilter =
+          baseCfg.networkFilter
+          // {
+            patterns = ["allowed.test"];
+            logFile = "/home/alice/.harness-home/logs/rotate.log";
+            logMaxBytes = 100;
+            logMaxFiles = 2;
+          };
+      };
+
+    auditSleepCfg =
+      baseCfg
+      // {
+        package = auditSleepCheck;
+        command = "harness-jail-audit-sleep-check";
+        extraPackages = [pkgs.bashNonInteractive pkgs.coreutils];
+        enableNetwork = true;
+        networkFilter =
+          baseCfg.networkFilter
+          // {
+            patterns = ["allowed.test"];
+            logFile = "/home/alice/.harness-home/logs/sleep-audit.log";
+            logMaxBytes = 1024;
+            logMaxFiles = 2;
+          };
+      };
+
     filteredWrapper = mkWrapper "harness-jail-filtered" filteredCfg;
     noNixConfWrapper = mkWrapper "harness-jail-no-nix-conf" noNixConfCfg;
+    auditLogWrapper = mkWrapper "harness-jail-audit" auditLogCfg;
+    logFailureWrapper = mkWrapper "harness-jail-log-failure" logFailureCfg;
+    auditRotateWrapper = mkWrapper "harness-jail-audit-rotate" auditRotateCfg;
+    auditSleepWrapper = mkWrapper "harness-jail-audit-sleep" auditSleepCfg;
 
     runtimeAllowedCfg =
       baseCfg
@@ -232,6 +374,10 @@ pkgs.testers.nixosTest {
     environment.systemPackages = [
       filteredWrapper
       noNixConfWrapper
+      auditLogWrapper
+      logFailureWrapper
+      auditRotateWrapper
+      auditSleepWrapper
       runtimeAllowedWrapper
       runtimeIgnoredWrapper
       pkgs.findutils
@@ -256,7 +402,7 @@ pkgs.testers.nixosTest {
 
     # All names resolve to the same local servers. The filter must distinguish
     # them by hostname even though the port is identical.
-    networking.hosts."127.0.0.1" = ["allowed.test" "denied.test" "sub.allowed.test"];
+    networking.hosts."127.0.0.1" = ["allowed.test" "denied.test" "sub.allowed.test" "append.test"];
 
     systemd.services.http-target = {
       wantedBy = ["multi-user.target"];
@@ -292,6 +438,108 @@ pkgs.testers.nixosTest {
     machine.succeed("su - alice -c 'harness-jail-runtime-allowed'")
     machine.succeed("test -f /home/alice/runtime-rw/written-inside")
     machine.succeed("su - alice -c 'harness-jail-runtime-ignored'")
+
+    # Audit log contents, rotation, masking, and append across sessions.
+    machine.succeed("install -d -o alice /home/alice/.harness-home")
+    machine.succeed("install -d -o alice /home/alice/.harness-home/logs")
+    machine.succeed("su - alice -c 'harness-jail-audit'")
+
+    import json
+
+    def read_audit_log():
+        entries = []
+        raw = ""
+        for name in ("audit.log", "audit.log.1", "audit.log.2"):
+            output = machine.succeed(
+                f"if [ -f /home/alice/.harness-home/logs/{name} ]; then cat /home/alice/.harness-home/logs/{name}; fi"
+            )
+            raw += output
+            for line in output.splitlines():
+                if line.strip():
+                    entries.append(json.loads(line))
+        return entries, raw
+
+    def has_entry(entries, **fields):
+        return any(
+            all(entry.get(key) == value for key, value in fields.items())
+            for entry in entries
+        )
+
+    entries, raw = read_audit_log()
+    assert len(entries) == 6, entries
+    assert has_entry(entries, decision="allowed", scheme="http", host="allowed.test", port=8000)
+    assert has_entry(entries, decision="denied", reason="host_not_allowlisted", scheme="http", host="denied.test", port=8000)
+    assert has_entry(entries, decision="allowed", scheme="https", host="allowed.test", port=443)
+    assert has_entry(entries, decision="denied", reason="connect_port_not_allowed", scheme="https", host="allowed.test", port=8000)
+    assert len([entry for entry in entries if entry["host"] == "sub.allowed.test" and entry["decision"] == "allowed"]) == 2
+    for entry in entries:
+        assert {"timestamp", "decision", "scheme", "host", "port"} <= set(entry), entry
+        assert set(entry) <= {"timestamp", "decision", "reason", "scheme", "host", "port"}, entry
+        assert entry["timestamp"].endswith("Z"), entry
+        if entry["decision"] == "allowed":
+            assert "reason" not in entry, entry
+    for forbidden in (
+        "index.html",
+        "httpssecret",
+        "denied-path",
+        "deniedsecret",
+        "port-denied-path",
+        "portsecret",
+        "rot1",
+        "rot2",
+        "token=",
+        "harness-jail-readiness.invalid",
+    ):
+        assert forbidden not in raw, forbidden
+    machine.succeed("test -s /home/alice/.harness-home/logs/audit.log.1")
+    machine.succeed("test -s /home/alice/.harness-home/logs/audit.log.2")
+
+    machine.succeed("su - alice -c 'harness-jail-audit append'")
+    entries, raw = read_audit_log()
+    assert len(entries) == 7, entries
+    assert has_entry(entries, decision="allowed", scheme="http", host="append.test", port=8000)
+    assert has_entry(entries, decision="denied", reason="host_not_allowlisted", scheme="http", host="denied.test", port=8000)
+    assert "index.html" not in raw
+    assert "appendsecret" not in raw
+
+    # Existing rotated files are still masked from the sandbox.
+    machine.succeed("su - alice -c 'harness-jail-audit mask'")
+
+    # An oversized existing log is rotated before the session starts.
+    old_audit_line = "old-entry-" + "x" * 120
+    machine.succeed(
+        f"printf '%s\\n' '{old_audit_line}' > /home/alice/.harness-home/logs/rotate.log"
+    )
+    machine.succeed("chown alice /home/alice/.harness-home/logs/rotate.log")
+    machine.succeed("su - alice -c 'harness-jail-audit-rotate'")
+    rotated = machine.succeed(
+        "cat /home/alice/.harness-home/logs/rotate.log.1"
+    ).strip()
+    assert rotated == old_audit_line, rotated
+    assert machine.succeed("cat /home/alice/.harness-home/logs/rotate.log") == ""
+
+    # A helper failure while the harness is running stops the harness and
+    # makes the wrapper exit non-zero.
+    machine.succeed(
+        "systemd-run --no-block --unit=audit-sleep --uid=alice "
+        "--setenv=HOME=/home/alice --setenv=PATH=/run/current-system/sw/bin "
+        "/run/current-system/sw/bin/harness-jail-audit-sleep"
+    )
+    machine.wait_until_succeeds(
+        "test -f /home/alice/.harness-home/sleep-ready", timeout=10
+    )
+    machine.succeed("pkill -KILL -u alice -f 'harness-jail-audit-log --config'")
+    machine.wait_until_succeeds(
+        "! systemctl is-active --quiet audit-sleep", timeout=10
+    )
+    result = machine.succeed(
+        "systemctl show -p Result --value audit-sleep"
+    ).strip()
+    assert result == "exit-code", result
+    machine.succeed("! pgrep -u alice -f harness-jail-audit-sleep-check")
+
+    # A log that cannot be prepared prevents startup and leaves no proxy state.
+    machine.fail("su - alice -c 'harness-jail-log-failure'")
 
     # Cleanup must remove the host-side proxy processes and their runtime
     # directory once the harness exits.

@@ -343,6 +343,67 @@ allowlisted destinations and for allowlisted host-local services. Restrict
 `networkFilter.patterns` requires `enableNetwork = true`. An empty list disables
 filtering and restores normal `enableNetwork` behavior.
 
+#### Network URL audit log
+
+Set `networkFilter.logFile` to an absolute host path to record every proxied
+request as JSON Lines:
+
+```nix
+{
+  services.harness-jail = {
+    enableNetwork = true;
+    networkFilter = {
+      patterns = [
+        "api.openai.com"
+        "*.openai.com"
+      ];
+      logFile = "/var/log/harness-jail/audit.jsonl";
+    };
+  };
+}
+```
+
+The audit log is opt-in and requires non-empty `networkFilter.patterns`. It
+records requests from all processes in the sandbox (the wrapped CLI and tools
+it spawns), including allowed requests and denied attempts:
+
+```json
+{"timestamp":"2026-12-25T12:34:56.789Z","decision":"allowed","scheme":"https","host":"api.example.com","port":443}
+{"timestamp":"2026-12-25T12:34:57.001Z","decision":"denied","reason":"host_not_allowlisted","scheme":"https","host":"blocked.example","port":443}
+```
+
+- `decision` is `allowed` or `denied`.
+- Denied entries include `reason`: `host_not_allowlisted` or
+  `connect_port_not_allowed`.
+- `scheme` is `http` for plain HTTP proxy requests and `https` for `CONNECT`.
+  HTTPS paths, queries, headers, and bodies are never visible because there is
+  no TLS interception; only `scheme://host:port` is logged. Plain HTTP paths
+  and queries are also omitted.
+- `CONNECT` is recorded as `https` by convention, including when
+  `connectPorts` allows a non-443 port.
+- The readiness probe, internal tinyproxy messages, loopback traffic bypassed
+  through `noProxy`, and Nix daemon fetches are not logged.
+
+The log is appended across sessions and rotated by size. Rotation keeps
+`<logFile>.1` through `<logFile>.N`; configure it with:
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `networkFilter.logMaxBytes` | `1048576` (1 MiB) | Rotate before the active file would exceed this size. |
+| `networkFilter.logMaxFiles` | `5` | Number of rotated generations to retain; `0` keeps none. |
+
+New files are created with mode `0600`. The parent directory must already
+exist. If the log cannot be prepared, the wrapper refuses to start the sandbox.
+If the logging helper fails during a session, the harness is stopped and the
+wrapper exits non-zero rather than silently losing audit entries. Only one
+session may write or rotate a given log at a time; no locking is provided.
+
+When the log path lies under a path mounted inside the sandbox (for example the
+project root, `homeDir`, or `readWritePaths`/`readOnlyPaths`), the active file
+and every rotation path are masked with empty read-only bind mounts so the
+sandbox cannot read or modify them. Prefer storing the log outside mounted
+paths when possible.
+
 Even with networking disabled, the sandbox mounts `/etc/resolv.conf`,
 `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/os-release`, and the Nix CA bundle at
 `/etc/ssl/certs/ca-certificates.crt`. Those files reveal host network, DNS, and
@@ -430,6 +491,9 @@ Available as `devenvModules.harness-jail`.
 | `networkFilter.patterns` | list of string | `[]` | Hostname allowlist globs, matched case-sensitively. Requires `enableNetwork = true`; empty disables filtering. |
 | `networkFilter.connectPorts` | list of port | `[443]` | Destination ports allowed for `CONNECT` (HTTPS). Must not be empty. |
 | `networkFilter.noProxy` | list of string | `["localhost" "127.0.0.1" "::1"]` | Hosts exported as `NO_PROXY`/`no_proxy` when filtering is enabled; empty forces everything through the proxy. Entries must not contain commas or whitespace when filtering is enabled. |
+| `networkFilter.logFile` | string or null | `null` | Absolute host path for an opt-in JSON Lines network audit log. Requires non-empty `networkFilter.patterns`. |
+| `networkFilter.logMaxBytes` | positive integer | `1048576` | Audit log rotation threshold. |
+| `networkFilter.logMaxFiles` | integer ≥ 0 | `5` | Number of rotated audit log files to keep. |
 | `readOnlyPaths` | list of path | `[]` | Host paths mounted read-only at the same path. |
 | `readWritePaths` | list of path | `[]` | Host paths mounted read-write at the same path. |
 | `clearEnv` | bool | `true` | Discard the host environment. |
@@ -655,18 +719,22 @@ processes. Check that this directory is writable by the user running the
 harness.
 
 The host-side proxy writes diagnostics to `tinyproxy.log` and `bridge.log` in
-its temporary directory. `tinyproxy.log` keeps only warnings and real errors
-(per-request denials are not logged); `bridge.log` captures `socat` diagnostics
+its temporary directory. When the audit log is enabled, tinyproxy's diagnostic
+log stream is consumed by the audit logger and only stderr diagnostics reach
+`tinyproxy.log`; otherwise `tinyproxy.log` keeps only warnings and real errors
+(per-request denials are not logged). `bridge.log` captures `socat` diagnostics
 and is not size-capped, so a long session with repeated bridge errors can grow
-it.
+it. The persistent audit log itself is rotated by size.
 
 A `SIGKILL` cannot be trapped, so it may leave host-side `tinyproxy`/`socat`
-processes and a stale `harness-jail-proxy.*` directory behind (under
-`${XDG_RUNTIME_DIR:-/tmp}`). Remove them manually if needed:
+processes, an audit logging helper when enabled, and a stale
+`harness-jail-proxy.*` directory behind (under `${XDG_RUNTIME_DIR:-/tmp}`).
+Remove them manually if needed:
 
 ```bash
 pkill -u "$USER" -x tinyproxy
 pkill -u "$USER" -x socat
+pkill -u "$USER" -f harness-jail-audit-log
 rm -rf "${XDG_RUNTIME_DIR:-/tmp}"/harness-jail-proxy.*
 ```
 
