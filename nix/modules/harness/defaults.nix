@@ -27,6 +27,8 @@
       patterns = [];
       connectPorts = [443];
       noProxy = ["localhost" "127.0.0.1" "::1"];
+      logFile = null;
+      logMaxFiles = 5;
     };
     readOnlyPaths = [];
     readWritePaths = [];
