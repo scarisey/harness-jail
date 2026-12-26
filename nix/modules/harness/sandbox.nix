@@ -300,9 +300,14 @@ in rec {
       ${optionalString proxy.enabled "trap proxy_cleanup EXIT INT TERM"}
       ${optionalString proxy.enabled proxy.hostSetup}
       ${optionalString proxy.enabled ''
-        ${pkgs.coreutils}/bin/env${envFlags} \
-          ${pkgs.bash}/bin/bash --noprofile --norc ${innerScript} "$@" &
+        # Keep the wrapper's stdin and default signals for the async inner
+        # script; otherwise non-interactive Bash connects it to /dev/null and
+        # ignores SIGINT/SIGQUIT, breaking interactive TUI commands.
+        exec 3<&0
+        ( trap - INT QUIT; exec ${pkgs.coreutils}/bin/env${envFlags} \
+          ${pkgs.bash}/bin/bash --noprofile --norc ${innerScript} "$@" ) <&3 &
         harness_pid=$!
+        exec 3<&-
         # Forward termination to the harness; its exit interrupts wait and the
         # EXIT trap cleans up the host-side proxy processes.
         trap 'kill -TERM "$harness_pid" 2>/dev/null || true' TERM INT

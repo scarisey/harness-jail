@@ -186,6 +186,12 @@ pkgs.testers.nixosTest {
       trap - EXIT
     '';
 
+    stdinCheck = pkgs.writeShellScriptBin "harness-jail-stdin-check" ''
+      set -eu
+      IFS= read -r line
+      test "$line" = "harness-stdin"
+    '';
+
     noNixConfCheck = pkgs.writeShellScriptBin "harness-jail-no-nix-conf-check" ''
       set -eu
       test ! -e /etc/nix/nix.conf
@@ -395,7 +401,15 @@ pkgs.testers.nixosTest {
           };
       };
 
+    stdinCfg =
+      filteredCfg
+      // {
+        package = stdinCheck;
+        command = "harness-jail-stdin-check";
+      };
+
     filteredWrapper = mkWrapper "harness-jail-filtered" filteredCfg;
+    stdinWrapper = mkWrapper "harness-jail-stdin" stdinCfg;
     noNixConfWrapper = mkWrapper "harness-jail-no-nix-conf" noNixConfCfg;
     auditLogWrapper = mkWrapper "harness-jail-audit" auditLogCfg;
     logFailureWrapper = mkWrapper "harness-jail-log-failure" logFailureCfg;
@@ -459,6 +473,7 @@ pkgs.testers.nixosTest {
 
     environment.systemPackages = [
       filteredWrapper
+      stdinWrapper
       noNixConfWrapper
       auditLogWrapper
       logFailureWrapper
@@ -517,6 +532,9 @@ pkgs.testers.nixosTest {
     machine.wait_for_open_port(443)
 
     machine.succeed("su - alice -c 'harness-jail-filtered'")
+    # Filtering starts the inner command and relay asynchronously; stdin must
+    # still reach the wrapped command instead of being replaced by /dev/null.
+    machine.succeed("printf 'harness-stdin\\n' | su - alice -c 'harness-jail-stdin'")
     machine.succeed("su - alice -c 'harness-jail-no-nix-conf'")
 
     # The runtime read-write path variable only works for opt-in wrappers and

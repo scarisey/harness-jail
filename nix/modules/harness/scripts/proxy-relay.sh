@@ -66,8 +66,13 @@ if [ "$ready" != 1 ]; then
   exit 1
 fi
 
-"$@" &
+# Non-interactive shells give asynchronous commands /dev/null on stdin and
+# ignore SIGINT/SIGQUIT. Preserve the caller's stdin and restore default
+# signal handling so interactive TUI commands work through the relay.
+exec 3<&0
+( trap - INT QUIT; exec "$@" ) <&3 &
 harness_pid=$!
+exec 3<&-
 
 # Forward termination to the harness, then keep waiting until it has
 # actually exited so its exit status is preserved.
