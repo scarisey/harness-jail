@@ -19,21 +19,16 @@
   # Filtering flow:
   #   sandboxed client -> 127.0.0.1:<dynamic port> (in-sandbox socat relay)
   #     -> /run/harness-jail/proxy.sock (read-only bind mount)
-  #     -> host socat bridge -> tinyproxy on a private 127/8 address and port
-  #     -> host network, filtered by the hostname allowlist.
+  #     -> host socat bridge -> Squid on a private 127/8 address and port
+  #     -> host network, filtered by the configured hostname allowlist.
   #
   # The sandbox keeps its isolated network namespace; the bind-mounted Unix
   # socket is the only path out.
-  #
-  # Patterns are passed to tinyproxy verbatim and matched with libc
-  # fnmatch(3) (FilterType fnmatch): `*`, `?`, `[abc]`, and `[!abc]`, against
-  # the whole hostname. fnmatch is case-sensitive, so patterns should be
-  # lowercase. A malformed pattern simply never matches, and FilterDefaultDeny
-  # keeps that fail-closed.
 
-  # tinyproxy reads filter lines into a fixed buffer, so an overlong pattern
-  # would be silently truncated. Hostnames are at most 253 bytes; globs do not
-  # need more than 255.
+  # Patterns are validated as a small fnmatch-like subset and translated to
+  # anchored POSIX-style regular expressions for Squid's dstdom_regex ACL.
+  # Squid normalizes destination hostnames to lowercase, so patterns should be
+  # written in lowercase. Matching is otherwise anchored to the whole host.
   maxPatternLength = 255;
 
   isPatternChar = c:
@@ -51,6 +46,57 @@
     then throw "services.harness-jail.networkFilter.patterns entry '${pattern}' contains characters outside A-Za-z0-9._-*?[]! (use punycode for internationalized names)"
     else pattern;
 
+  # Translate the supported fnmatch subset to a regex anchored at both ends.
+  # Outside a bracket expression: * -> .*, ? -> ., . -> \., ] -> \].
+  # Inside brackets: leading ! becomes ^ (negation); the rest is copied.
+  # Patterns are ASCII-only after validation, so byte offsets equal characters.
+  globToRegex = pattern: let
+    len = stringLength pattern;
+    at = index: builtins.substring index 1 pattern;
+    findClose = start: index:
+      if index >= len
+      then null
+      else if at index == "]"
+      then index
+      else findClose start (index + 1);
+    go = index:
+      if index >= len
+      then ""
+      else let
+        c = at index;
+      in
+        if c == "["
+        then let
+          close = findClose (index + 1) (index + 1);
+        in
+          if close == null
+          then "\\[" + go (index + 1)
+          else if close == index + 1
+          then "\\[\\]" + go (close + 1)
+          else let
+            first = at (index + 1);
+            body = builtins.substring (index + 1) (close - index - 1) pattern;
+            klass =
+              if first == "!"
+              then
+                if close == index + 2
+                then "\\[!\\]"
+                else "[^" + builtins.substring (index + 2) (close - index - 2) pattern + "]"
+              else "[" + body + "]";
+          in
+            klass + go (close + 1)
+        else if c == "*"
+        then ".*" + go (index + 1)
+        else if c == "?"
+        then "." + go (index + 1)
+        else if c == "."
+        then "\\." + go (index + 1)
+        else if c == "]"
+        then "\\]" + go (index + 1)
+        else c + go (index + 1);
+  in
+    "^" + go 0 + "$";
+
   validateNoProxyEntry = entry:
     if entry == ""
     then throw "services.harness-jail.networkFilter.noProxy must not contain empty strings"
@@ -61,12 +107,9 @@
   validateLogFile = path:
     if path == "" || path == "/" || builtins.substring 0 1 path != "/"
     then throw "services.harness-jail.networkFilter.logFile must be an absolute file path"
+    else if any (c: elem c [" " "\t" "\n" "\r"]) (stringToCharacters path)
+    then throw "services.harness-jail.networkFilter.logFile must not contain whitespace"
     else path;
-
-  validateLogMaxBytes = bytes:
-    if !(builtins.isInt bytes) || bytes <= 0
-    then throw "services.harness-jail.networkFilter.logMaxBytes must be a positive integer"
-    else bytes;
 
   validateLogMaxFiles = files:
     if !(builtins.isInt files) || files < 0
@@ -76,7 +119,6 @@ in {
   mk = {cfg}: let
     connectPorts = unique cfg.networkFilter.connectPorts;
     rawLogFile = cfg.networkFilter.logFile or null;
-    rawLogMaxBytes = cfg.networkFilter.logMaxBytes or 1048576;
     rawLogMaxFiles = cfg.networkFilter.logMaxFiles or 5;
     loggingEnabled = rawLogFile != null;
 
@@ -86,7 +128,7 @@ in {
       else if cfg.networkFilter.patterns != [] && !cfg.enableNetwork
       then throw "services.harness-jail.networkFilter.patterns requires services.harness-jail.enableNetwork = true"
       else if cfg.networkFilter.patterns != [] && connectPorts == []
-      then throw "services.harness-jail.networkFilter.connectPorts must not be empty: tinyproxy treats an empty list as allowing every CONNECT port"
+      then throw "services.harness-jail.networkFilter.connectPorts must not be empty: an empty list would allow every CONNECT port"
       else cfg.networkFilter.patterns != [];
 
     patterns = map validatePattern cfg.networkFilter.patterns;
@@ -94,48 +136,25 @@ in {
       if loggingEnabled
       then validateLogFile rawLogFile
       else null;
-    logMaxBytes =
-      if loggingEnabled
-      then validateLogMaxBytes rawLogMaxBytes
-      else rawLogMaxBytes;
     logMaxFiles =
       if loggingEnabled
       then validateLogMaxFiles rawLogMaxFiles
       else rawLogMaxFiles;
+    # Squid names rotated logs .0 through .(N-1).
     logPaths =
       if loggingEnabled
-      then [logFile] ++ genList (index: "${logFile}.${toString (index + 1)}") logMaxFiles
+      then [logFile] ++ genList (index: "${logFile}.${toString index}") logMaxFiles
       else [];
-    auditConfig =
-      if loggingEnabled
-      then
-        pkgs.writeText "harness-jail-audit-config" (builtins.toJSON {
-          inherit
-            logFile
-            patterns
-            connectPorts
-            ;
-          maxBytes = logMaxBytes;
-          maxFiles = logMaxFiles;
-        })
-      else null;
-    logHelper =
-      if loggingEnabled
-      then
-        pkgs.writeScript "harness-jail-audit-log" ''
-          #!${pkgs.python3}/bin/python3
-          ${builtins.readFile ./audit-log.py}
-        ''
-      else null;
+    patternsRegex = map globToRegex patterns;
+
+    filterFile =
+      pkgs.writeText "harness-jail-network-filter" (concatStringsSep "\n" patternsRegex
+        + optionalString (patternsRegex != []) "\n");
+
     noProxy =
       if enabled
       then map validateNoProxyEntry cfg.networkFilter.noProxy
       else cfg.networkFilter.noProxy;
-
-    filterFile =
-      pkgs.writeText "harness-jail-network-filter"
-      (concatStringsSep "\n" patterns
-        + optionalString enabled "\n");
 
     # NO_PROXY is static. The proxy URLs are built at runtime once a free port
     # has been selected; keeping them out of the Nix string avoids baking a
@@ -153,28 +172,80 @@ in {
       "all_proxy"
     ];
 
-    logFileLine = optionalString (!loggingEnabled) ''
-      LogFile "$HARNESS_JAIL_PROXY_DIR/tinyproxy.log"
+    logPreflight = optionalString loggingEnabled ''
+      audit_log=${lib.escapeShellArg logFile}
+      audit_max_files=${toString logMaxFiles}
+      rotate_on_start=0
+      case "$audit_log" in
+        /*) ;;
+        *)
+          echo "harness-jail: audit log path must be absolute" >&2
+          exit 1
+          ;;
+      esac
+      if [ "$audit_log" = "/" ]; then
+        echo "harness-jail: audit log path must not be the root directory" >&2
+        exit 1
+      fi
+      audit_parent="$(${pkgs.coreutils}/bin/dirname "$audit_log")"
+      if [ ! -d "$audit_parent" ] || [ ! -w "$audit_parent" ] || [ ! -x "$audit_parent" ]; then
+        echo "harness-jail: audit log directory does not exist or is not writable: $audit_parent" >&2
+        exit 1
+      fi
+      if [ -L "$audit_log" ] || { [ -e "$audit_log" ] && [ ! -f "$audit_log" ]; }; then
+        echo "harness-jail: audit log path is not a regular file: $audit_log" >&2
+        exit 1
+      fi
+      umask 077
+      if [ ! -e "$audit_log" ]; then
+        if ! : >>"$audit_log"; then
+          echo "harness-jail: cannot create audit log: $audit_log" >&2
+          exit 1
+        fi
+      fi
+      if ! ${pkgs.coreutils}/bin/chmod 0600 "$audit_log"; then
+        echo "harness-jail: cannot set permissions on audit log: $audit_log" >&2
+        exit 1
+      fi
+      audit_base="$(${pkgs.coreutils}/bin/basename "$audit_log")"
+      for candidate in "$audit_parent/$audit_base".[0-9]*; do
+        if [ ! -e "$candidate" ] && [ ! -L "$candidate" ]; then
+          continue
+        fi
+        suffix="''${candidate##*.}"
+        case "$suffix" in
+          ""|*[!0-9]*) continue ;;
+        esac
+        if [ -L "$candidate" ] || [ ! -f "$candidate" ]; then
+          echo "harness-jail: audit log generation is not a regular file: $candidate" >&2
+          exit 1
+        fi
+        if (( 10#$suffix >= audit_max_files )); then
+          if ! ${pkgs.coreutils}/bin/rm -f -- "$candidate"; then
+            echo "harness-jail: cannot remove obsolete audit log generation: $candidate" >&2
+            exit 1
+          fi
+        else
+          if ! ${pkgs.coreutils}/bin/chmod 0600 "$candidate"; then
+            echo "harness-jail: cannot set permissions on audit log generation: $candidate" >&2
+            exit 1
+          fi
+        fi
+      done
+      if [ "$audit_max_files" -gt 0 ] && [ -s "$audit_log" ]; then
+        rotate_on_start=1
+      fi
     '';
-    tinyproxyOutputRedirection =
-      if loggingEnabled
-      then ''>"$HARNESS_JAIL_PROXY_DIR/tinyproxy.fifo" 2>>"$HARNESS_JAIL_PROXY_DIR/tinyproxy.log"''
-      else ''>>"$HARNESS_JAIL_PROXY_DIR/tinyproxy.log" 2>&1'';
 
-    # Starts a private tinyproxy in the host network namespace and exposes it
+    # Starts a private Squid in the host network namespace and exposes it
     # through a Unix socket. The sandbox cannot reach the host network
     # directly; it can only reach the bind-mounted socket.
     hostSetup = optionalString enabled ''
+      ${logPreflight}
       proxy_base="''${XDG_RUNTIME_DIR:-/tmp}"
       if [ ! -d "$proxy_base" ] || [ ! -w "$proxy_base" ]; then
         proxy_base=/tmp
       fi
-      ${optionalString loggingEnabled ''
-        # Validate and prepare the audit log before starting the sandbox.
-        # A preflight failure aborts the wrapper while the EXIT trap still
-        # removes any temporary proxy state.
-        ${logHelper} --preflight --config ${auditConfig}
-      ''}
       HARNESS_JAIL_PROXY_DIR="$(${pkgs.coreutils}/bin/mktemp -d "$proxy_base/harness-jail-proxy.XXXXXX")"
 
       proxy_ready=0
@@ -185,51 +256,49 @@ in {
 
         ${pkgs.coreutils}/bin/rm -f \
           "$HARNESS_JAIL_PROXY_DIR/proxy.sock" \
-          "$HARNESS_JAIL_PROXY_DIR/tinyproxy.pid"
+          "$HARNESS_JAIL_PROXY_DIR/squid.pid"
 
-        ${pkgs.coreutils}/bin/cat >"$HARNESS_JAIL_PROXY_DIR/tinyproxy.conf" <<EOF
-      Port $HARNESS_JAIL_PROXY_PORT
-      Listen $HARNESS_JAIL_PROXY_ADDR
-      ${concatMapStringsSep "\n      " (port: "ConnectPort ${toString port}") connectPorts}
-      Timeout 3600
-      MaxClients 100
-      Allow 127.0.0.1
-      ${logFileLine}      PidFile "$HARNESS_JAIL_PROXY_DIR/tinyproxy.pid"
-      # When audit logging is enabled, Info includes request lines; the
-      # helper drops internal noise and rotates the persistent JSON Lines log.
-      # Otherwise Warning keeps startup and real errors while dropping
-      # per-request denials.
-      LogLevel ${
-        if loggingEnabled
-        then "Info"
-        else "Warning"
-      }
-      DisableViaHeader Yes
-      Filter "${filterFile}"
-      FilterType fnmatch
-      FilterURLs Off
-      FilterDefaultDeny Yes
-      EOF
-
-        ${optionalString loggingEnabled ''
-        # Stream tinyproxy's log through the audit helper instead of
-        # letting an unbounded temporary log accumulate.
-        ${pkgs.coreutils}/bin/rm -f "$HARNESS_JAIL_PROXY_DIR/tinyproxy.fifo"
-        ${pkgs.coreutils}/bin/mkfifo -m 0600 "$HARNESS_JAIL_PROXY_DIR/tinyproxy.fifo"
-        ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/env -i \
-          PATH=${makeBinPath [pkgs.coreutils]} \
-          TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
-          ${logHelper} --config ${auditConfig} \
-          <"$HARNESS_JAIL_PROXY_DIR/tinyproxy.fifo" \
-          >>"$HARNESS_JAIL_PROXY_DIR/audit-helper.log" 2>&1 &
-        HARNESS_JAIL_LOG_HELPER_PID=$!
+        ${pkgs.coreutils}/bin/cat >"$HARNESS_JAIL_PROXY_DIR/squid.conf" <<EOF
+      http_port $HARNESS_JAIL_PROXY_ADDR:$HARNESS_JAIL_PROXY_PORT
+      visible_hostname harness-jail
+      pid_filename $HARNESS_JAIL_PROXY_DIR/squid.pid
+      cache_log $HARNESS_JAIL_PROXY_DIR/cache.log
+      cache_store_log none
+      coredump_dir $HARNESS_JAIL_PROXY_DIR/cache
+      shutdown_lifetime 0 seconds
+      cache deny all
+      acl readiness dstdomain harness-jail-readiness.invalid
+      acl CONNECT method CONNECT
+      acl allowed_connect_ports port ${concatStringsSep " " (map toString connectPorts)}
+      acl allowed_hosts dstdom_regex -n "${toString filterFile}"
+      acl mark_denied_connect_port annotate_transaction decision=denied reason=connect_port_not_allowed scheme=https
+      acl mark_denied_host_https annotate_transaction decision=denied reason=host_not_allowlisted scheme=https
+      acl mark_allowed_https annotate_transaction decision=allowed scheme=https
+      acl mark_denied_host_http annotate_transaction decision=denied reason=host_not_allowlisted scheme=http
+      acl mark_allowed_http annotate_transaction decision=allowed scheme=http
+      http_access deny readiness
+      http_access deny CONNECT !allowed_connect_ports mark_denied_connect_port
+      http_access deny CONNECT !allowed_hosts mark_denied_host_https
+      http_access allow CONNECT allowed_hosts mark_allowed_https
+      http_access deny !allowed_hosts mark_denied_host_http
+      http_access allow allowed_hosts mark_allowed_http
+      http_access deny all
+      ${optionalString loggingEnabled ''
+        acl has_request has request
+        acl audited note decision
+        logformat audit {"timestamp":"%{%Y-%m-%dT%H:%M:%S}tg.%03tuZ","decision":"%"{decision}note","reason":"%"{reason}note","scheme":"%"{scheme}note","host":"%">rd","port":%>rP}
+        access_log stdio:$audit_log logformat=audit rotate=${toString logMaxFiles} on-error=die has_request audited
       ''}
+      ${optionalString (!loggingEnabled) "access_log none"}
+      EOF
+        ${pkgs.coreutils}/bin/mkdir -p "$HARNESS_JAIL_PROXY_DIR/cache"
 
         ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/env -i \
-          PATH=${makeBinPath [pkgs.coreutils pkgs.tinyproxy pkgs.socat]} \
+          PATH=${makeBinPath [pkgs.coreutils pkgs.squid pkgs.socat]} \
+          HOME="$HARNESS_JAIL_PROXY_DIR" \
           TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
-          ${pkgs.tinyproxy}/bin/tinyproxy -d -c "$HARNESS_JAIL_PROXY_DIR/tinyproxy.conf" \
-          ${tinyproxyOutputRedirection} &
+          ${pkgs.squid}/bin/squid -N -f "$HARNESS_JAIL_PROXY_DIR/squid.conf" \
+          >>"$HARNESS_JAIL_PROXY_DIR/squid.log" 2>&1 &
         HARNESS_JAIL_PROXY_PID=$!
 
         ${pkgs.util-linux}/bin/setsid ${pkgs.coreutils}/bin/env -i \
@@ -242,10 +311,10 @@ in {
         HARNESS_JAIL_PROXY_BRIDGE_PID=$!
 
         # Readiness checks must exercise the whole path (Unix socket -> bridge ->
-        # tinyproxy), not just a listening socket: a bind mount or bridge that is
+        # proxy), not just a listening socket: a bind mount or bridge that is
         # broken would otherwise pass startup and fail later with a generic
         # connection error. A request to a reserved name is expected to be denied,
-        # but any HTTP response proves tinyproxy handled it end to end.
+        # but any HTTP response proves the proxy handled it end to end.
         readiness_host=harness-jail-readiness.invalid
         for probe in {1..100}; do
           if [ -S "$HARNESS_JAIL_PROXY_DIR/proxy.sock" ]; then
@@ -275,13 +344,32 @@ in {
 
         if [ "$proxy_ready" = 1 ]; then
           ${optionalString loggingEnabled ''
-        if ! ${pkgs.coreutils}/bin/kill -0 "$HARNESS_JAIL_LOG_HELPER_PID" 2>/dev/null; then
-          echo "harness-jail: audit log helper failed during startup" >&2
-          ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/audit-helper.log" >&2 || true
-          stop_proxy_process "$HARNESS_JAIL_PROXY_BRIDGE_PID"
-          stop_proxy_process "$HARNESS_JAIL_PROXY_PID"
-          stop_log_helper
-          exit 1
+        if [ "$rotate_on_start" = 1 ]; then
+          if ! ${pkgs.coreutils}/bin/env -i \
+            PATH=${makeBinPath [pkgs.coreutils pkgs.squid]} \
+            HOME="$HARNESS_JAIL_PROXY_DIR" \
+            TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
+            ${pkgs.squid}/bin/squid -f "$HARNESS_JAIL_PROXY_DIR/squid.conf" -k rotate \
+            >"$HARNESS_JAIL_PROXY_DIR/rotate.log" 2>&1; then
+            echo "harness-jail: failed to rotate audit log" >&2
+            exit 1
+          fi
+          rotated=0
+          for probe in {1..100}; do
+            if [ -f "$audit_log" ] && [ ! -s "$audit_log" ]; then
+              rotated=1
+              break
+            fi
+            if ! kill -0 "$HARNESS_JAIL_PROXY_PID" 2>/dev/null; then
+              break
+            fi
+            ${pkgs.coreutils}/bin/sleep 0.05
+          done
+          if [ "$rotated" != 1 ]; then
+            echo "harness-jail: audit log rotation did not complete during startup" >&2
+            exit 1
+          fi
+          rotate_on_start=0
         fi
       ''}
           break
@@ -292,22 +380,14 @@ in {
         # address/port pair.
         stop_proxy_process "$HARNESS_JAIL_PROXY_BRIDGE_PID"
         stop_proxy_process "$HARNESS_JAIL_PROXY_PID"
-        ${optionalString loggingEnabled ''
-        # Closing tinyproxy writes EOF to the FIFO; let the helper drain
-        # before starting another attempt.
-        stop_log_helper
-        ${pkgs.coreutils}/bin/rm -f "$HARNESS_JAIL_PROXY_DIR/tinyproxy.fifo"
-      ''}
         unset HARNESS_JAIL_PROXY_BRIDGE_PID HARNESS_JAIL_PROXY_PID
       done
 
       if [ "$proxy_ready" != 1 ]; then
         echo "harness-jail: failed to start the network filter proxy" >&2
-        ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/tinyproxy.log" >&2 || true
+        ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/cache.log" >&2 || true
+        ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/squid.log" >&2 || true
         ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/bridge.log" >&2 || true
-        ${optionalString loggingEnabled ''
-        ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/audit-helper.log" >&2 || true
-      ''}
         exit 1
       fi
     '';
@@ -327,39 +407,59 @@ in {
         wait "$pid" 2>/dev/null || true
       }
 
-      ${optionalString loggingEnabled ''
-        stop_log_helper() {
-          pid="''${HARNESS_JAIL_LOG_HELPER_PID:-}"
-          [ -n "$pid" ] || return 0
+      stop_squid_process() {
+        pid="''${1:-}"
+        [ -n "$pid" ] || return 0
+        conf="$HARNESS_JAIL_PROXY_DIR/squid.conf"
 
-          # Closing tinyproxy should give the helper EOF; give it a moment to
-          # drain queued lines before forcing termination.
-          for i in {1..20}; do
-            if ! ${pkgs.coreutils}/bin/kill -0 "$pid" 2>/dev/null; then
-              break
-            fi
-            ${pkgs.coreutils}/bin/sleep 0.1
-          done
-          if ${pkgs.coreutils}/bin/kill -0 "$pid" 2>/dev/null; then
-            stop_proxy_process "$pid"
-          else
-            wait "$pid" 2>/dev/null || true
+        if [ -f "$conf" ] && ${pkgs.coreutils}/bin/kill -0 "$pid" 2>/dev/null; then
+          ${pkgs.coreutils}/bin/env -i \
+            PATH=${makeBinPath [pkgs.coreutils pkgs.squid]} \
+            HOME="$HARNESS_JAIL_PROXY_DIR" \
+            TMPDIR="$HARNESS_JAIL_PROXY_DIR" \
+            ${pkgs.squid}/bin/squid -f "$conf" -k shutdown >/dev/null 2>&1 \
+            || ${pkgs.coreutils}/bin/kill -TERM "$pid" 2>/dev/null || true
+        fi
+
+        for i in {1..100}; do
+          if ! ${pkgs.coreutils}/bin/kill -0 "$pid" 2>/dev/null; then
+            break
           fi
-          unset HARNESS_JAIL_LOG_HELPER_PID
-        }
-      ''}
+          ${pkgs.coreutils}/bin/sleep 0.05
+        done
+        if ${pkgs.coreutils}/bin/kill -0 "$pid" 2>/dev/null; then
+          ${pkgs.coreutils}/bin/kill -TERM -- "-$pid" 2>/dev/null \
+            || ${pkgs.coreutils}/bin/kill -TERM "$pid" 2>/dev/null || true
+          ${pkgs.coreutils}/bin/sleep 0.2
+          ${pkgs.coreutils}/bin/kill -KILL -- "-$pid" 2>/dev/null \
+            || ${pkgs.coreutils}/bin/kill -KILL "$pid" 2>/dev/null || true
+          wait "$pid" 2>/dev/null || true
+          return 1
+        fi
+        wait "$pid" 2>/dev/null || return 1
+      }
 
       proxy_cleanup() {
         status=$?
         trap - EXIT INT TERM
+        cleanup_failed=0
 
         stop_proxy_process "''${HARNESS_JAIL_PROXY_BRIDGE_PID:-}"
-        stop_proxy_process "''${HARNESS_JAIL_PROXY_PID:-}"
-        ${optionalString loggingEnabled "stop_log_helper"}
+        ${
+        if loggingEnabled
+        then ''
+          stop_squid_process "''${HARNESS_JAIL_PROXY_PID:-}" || cleanup_failed=1
+        ''
+        else ''
+          stop_proxy_process "''${HARNESS_JAIL_PROXY_PID:-}"
+        ''
+      }
         if [ -n "''${HARNESS_JAIL_PROXY_DIR:-}" ]; then
-          ${pkgs.coreutils}/bin/rm -rf "$HARNESS_JAIL_PROXY_DIR"
+          ${pkgs.coreutils}/bin/rm -rf "$HARNESS_JAIL_PROXY_DIR" || cleanup_failed=1
         fi
-
+        if [ "$status" -eq 0 ] && [ "$cleanup_failed" -ne 0 ]; then
+          status=1
+        fi
         exit "$status"
       }
     '';
@@ -405,8 +505,8 @@ in {
       trap relay_cleanup EXIT
 
       # As on the host side, verify the whole relay chain rather than just a
-      # listening TCP socket. Any HTTP response from tinyproxy (normally 403 for
-      # this reserved name) proves the relay reached the host proxy.
+      # listening TCP socket. Any HTTP response from the host proxy (normally
+      # 403 for this reserved name) proves the relay reached the proxy.
       readiness_host=harness-jail-readiness.invalid
       ready=0
       for probe in {1..100}; do
@@ -457,17 +557,15 @@ in {
     '';
   in {
     inherit
-      auditConfig
-      cleanupDefinition
       enabled
       filterFile
       hostSetup
-      logHelper
       logPaths
       loggingEnabled
       noProxyEnv
       proxyEnvNames
       relayScript
+      cleanupDefinition
       ;
   };
 }

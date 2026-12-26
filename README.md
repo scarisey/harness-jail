@@ -295,9 +295,11 @@ breaks clients that require a loopback exclusion.
 
 Patterns match the request hostname only. They do not match the scheme, path,
 query, or port, so allowlisting a host permits plain HTTP to every port on that
-host; HTTPS `CONNECT` is limited by `networkFilter.connectPorts`. Matching is
-case-sensitive, so a client that sends a mixed-case host (for example
-`API.example.com`) is denied. Supported glob syntax:
+host; HTTPS `CONNECT` is limited by `networkFilter.connectPorts`. Squid
+normalizes destination hostnames to lowercase before matching, so write
+patterns in lowercase; a client that sends a mixed-case host (for example
+`API.example.com`) still matches the lowercase pattern. Supported glob syntax
+(translated to anchored regular expressions for Squid):
 
 | Syntax | Matches |
 | --- | --- |
@@ -310,8 +312,8 @@ For example, `*.example.com` matches `api.example.com` and
 `deep.api.example.com`, but not `example.com` itself. List both patterns when
 you need both. Patterns are limited to `A-Za-z0-9._-*?[]!` and 255 bytes; use
 punycode for internationalized names. The filter matches the name the client
-sends, not the resolved address, and a trailing dot is significant. Use the same
-spelling as the client (normally lowercase without a trailing dot).
+sends, not the resolved address. Use lowercase spelling without a trailing dot
+when possible.
 
 Because matching is on the requested name, an allowlisted name can resolve to a
 private or link-local address (DNS rebinding). Only allowlist names you trust.
@@ -322,6 +324,12 @@ non-HTTP protocols are not proxied. HTTPS uses `CONNECT`, which is restricted
 to `networkFilter.connectPorts` (default `[443]`); tunnelling raw TCP to other
 ports is refused by the proxy. There is no TLS interception, so the sandbox
 still validates the real server certificate.
+
+Squid rejects origin-form proxy requests (for example `GET /path HTTP/1.1`
+with a `Host` header) with `400 Bad Request`; those malformed requests are not
+recorded in the audit log. Other URI forms are handled natively by Squid and
+audited only when they reach an allow/deny decision, without path or query
+data in any audit field.
 
 Allowlisting a private address grants access to everything the harness user can
 reach at that address. Loopback is excluded from the proxy by default; if you
@@ -345,8 +353,8 @@ filtering and restores normal `enableNetwork` behavior.
 
 #### Network URL audit log
 
-Set `networkFilter.logFile` to an absolute host path to record every proxied
-request as JSON Lines:
+Set `networkFilter.logFile` to an absolute host path without whitespace to
+record proxied requests as JSON Lines:
 
 ```nix
 {
@@ -363,46 +371,58 @@ request as JSON Lines:
 }
 ```
 
-The audit log is opt-in and requires non-empty `networkFilter.patterns`. It
-records requests from all processes in the sandbox (the wrapped CLI and tools
-it spawns), including allowed requests and denied attempts:
+The audit log is opt-in and requires `enableNetwork = true` and non-empty
+`networkFilter.patterns`. It records requests from all processes in the sandbox
+(the wrapped CLI and tools it spawns), including allowed requests and denied
+attempts:
 
 ```json
-{"timestamp":"2026-12-25T12:34:56.789Z","decision":"allowed","scheme":"https","host":"api.example.com","port":443}
+{"timestamp":"2026-12-25T12:34:56.789Z","decision":"allowed","reason":"-","scheme":"https","host":"api.example.com","port":443}
 {"timestamp":"2026-12-25T12:34:57.001Z","decision":"denied","reason":"host_not_allowlisted","scheme":"https","host":"blocked.example","port":443}
 ```
 
 - `decision` is `allowed` or `denied`.
-- Denied entries include `reason`: `host_not_allowlisted` or
-  `connect_port_not_allowed`.
+- `reason` is `-` for allowed requests and `host_not_allowlisted` or
+  `connect_port_not_allowed` for denied requests.
 - `scheme` is `http` for plain HTTP proxy requests and `https` for `CONNECT`.
   HTTPS paths, queries, headers, and bodies are never visible because there is
   no TLS interception; only `scheme://host:port` is logged. Plain HTTP paths
   and queries are also omitted.
 - `CONNECT` is recorded as `https` by convention, including when
   `connectPorts` allows a non-443 port.
-- The readiness probe, internal tinyproxy messages, loopback traffic bypassed
+- The readiness probe, Squid internal diagnostics, loopback traffic bypassed
   through `noProxy`, and Nix daemon fetches are not logged.
+- Requests Squid rejects as malformed (including origin-form requests) are not
+  logged.
+- Hostnames are normalized to lowercase by Squid.
 
-The log is appended across sessions and rotated by size. Rotation keeps
-`<logFile>.1` through `<logFile>.N`; configure it with:
+Rotation is handled by Squid and triggered at session startup: when the active
+file contains data and `logMaxFiles > 0`, the wrapper asks Squid to rotate
+before the sandbox starts. The active file becomes `<logFile>.0`, older
+generations shift, and generations beyond the retention count are deleted
+during preflight. There is no size threshold; a long session can grow the
+active file until the next session rotates it. `logMaxFiles` configures the
+retention:
 
 | Option | Default | Description |
 | --- | --- | --- |
-| `networkFilter.logMaxBytes` | `1048576` (1 MiB) | Rotate before the active file would exceed this size. |
-| `networkFilter.logMaxFiles` | `5` | Number of rotated generations to retain; `0` keeps none. |
+| `networkFilter.logMaxFiles` | `5` | Number of rotated generations `<logFile>.0` through `<logFile>.(N-1)` to retain. `0` keeps only the active file and deletes existing generations at startup. |
 
-New files are created with mode `0600`. The parent directory must already
-exist. If the log cannot be prepared, the wrapper refuses to start the sandbox.
-If the logging helper fails during a session, the harness is stopped and the
-wrapper exits non-zero rather than silently losing audit entries. Only one
-session may write or rotate a given log at a time; no locking is provided.
+New files are created with mode `0600` and existing active/generation files are
+tightened to `0600` by the preflight. The parent directory must already exist
+and be writable. If the log cannot be prepared or rotated, the wrapper refuses
+to start the sandbox. If Squid fails or cannot write its access log during a
+session, the harness is stopped and the wrapper exits non-zero rather than
+silently losing audit entries. Only one session may write or rotate a given log
+at a time; no locking is provided. Symlinks and non-regular files are rejected,
+but hardlinks to the log from other host paths are not detected; treat the host
+filesystem as trusted.
 
 When the log path lies under a path mounted inside the sandbox (for example the
-project root, `homeDir`, or `readWritePaths`/`readOnlyPaths`), the active file
-and every rotation path are masked with empty read-only bind mounts so the
-sandbox cannot read or modify them. Prefer storing the log outside mounted
-paths when possible.
+project root, `homeDir`, `readWritePaths`/`readOnlyPaths`, or a runtime
+read-write path), the active file and every rotation path are masked with
+empty read-only bind mounts so the sandbox cannot read or modify them. Prefer
+storing the log outside mounted paths when possible.
 
 Even with networking disabled, the sandbox mounts `/etc/resolv.conf`,
 `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/os-release`, and the Nix CA bundle at
@@ -488,12 +508,11 @@ Available as `devenvModules.harness-jail`.
 | `args` | list of string | `[]` | Arguments prepended to the executable. |
 | `extraPackages` | list of package | common tools + `nix` + `devenv` | Packages added to `PATH` inside the sandbox. |
 | `enableNetwork` | bool | `false` | Share the host network namespace, or enable the allowlist proxy when `networkFilter.patterns` is set. |
-| `networkFilter.patterns` | list of string | `[]` | Hostname allowlist globs, matched case-sensitively. Requires `enableNetwork = true`; empty disables filtering. |
+| `networkFilter.patterns` | list of string | `[]` | Hostname allowlist globs translated to Squid regex ACLs; use lowercase because Squid normalizes hostnames. Requires `enableNetwork = true`; empty disables filtering. |
 | `networkFilter.connectPorts` | list of port | `[443]` | Destination ports allowed for `CONNECT` (HTTPS). Must not be empty. |
 | `networkFilter.noProxy` | list of string | `["localhost" "127.0.0.1" "::1"]` | Hosts exported as `NO_PROXY`/`no_proxy` when filtering is enabled; empty forces everything through the proxy. Entries must not contain commas or whitespace when filtering is enabled. |
-| `networkFilter.logFile` | string or null | `null` | Absolute host path for an opt-in JSON Lines network audit log. Requires non-empty `networkFilter.patterns`. |
-| `networkFilter.logMaxBytes` | positive integer | `1048576` | Audit log rotation threshold. |
-| `networkFilter.logMaxFiles` | integer ≥ 0 | `5` | Number of rotated audit log files to keep. |
+| `networkFilter.logFile` | string or null | `null` | Absolute host path for an opt-in JSON Lines network audit log. Requires `enableNetwork = true` and non-empty `networkFilter.patterns`; must not contain whitespace. |
+| `networkFilter.logMaxFiles` | integer ≥ 0 | `5` | Number of rotated audit log generations (`<logFile>.0`…`<logFile>.(N-1)`) to keep; `0` keeps only the active file. |
 | `readOnlyPaths` | list of path | `[]` | Host paths mounted read-only at the same path. |
 | `readWritePaths` | list of path | `[]` | Host paths mounted read-write at the same path. |
 | `clearEnv` | bool | `true` | Discard the host environment. |
@@ -698,8 +717,11 @@ If you use custom certificates, mount them with `readOnlyPaths` and set
 - Check that `enableNetwork = true` is also set.
 - Patterns match the hostname, not the URL. `https://api.example.com/v1` is
   matched as `api.example.com`.
-- Matching is case-sensitive. Use lowercase patterns; a client that sends
-  `API.example.com` will not match `api.example.com`.
+- Squid normalizes hostnames to lowercase and patterns are translated to
+  anchored regular expressions. Use lowercase patterns; a client that sends
+  `API.example.com` matches `api.example.com`.
+- Squid rejects origin-form proxy requests with `400 Bad Request`; those are
+  not recorded in the audit log.
 - `*.example.com` does not match `example.com`; list both if needed.
 - Verify that the application honors `HTTP_PROXY`, `HTTPS_PROXY`, or `ALL_PROXY`.
   From inside the sandbox, try `curl -v https://the-host/`.
@@ -714,27 +736,24 @@ If you use custom certificates, mount them with `readOnlyPaths` and set
 ### The filtering proxy fails to start
 
 The wrapper creates a private proxy directory under `${XDG_RUNTIME_DIR:-/tmp}`
-and removes it on exit, together with the host-side `tinyproxy` and `socat`
+and removes it on exit, together with the host-side `squid` and `socat`
 processes. Check that this directory is writable by the user running the
 harness.
 
-The host-side proxy writes diagnostics to `tinyproxy.log` and `bridge.log` in
-its temporary directory. When the audit log is enabled, tinyproxy's diagnostic
-log stream is consumed by the audit logger and only stderr diagnostics reach
-`tinyproxy.log`; otherwise `tinyproxy.log` keeps only warnings and real errors
-(per-request denials are not logged). `bridge.log` captures `socat` diagnostics
-and is not size-capped, so a long session with repeated bridge errors can grow
-it. The persistent audit log itself is rotated by size.
+Squid writes its diagnostics to `cache.log` and `squid.log` in the temporary
+proxy directory; `bridge.log` captures `socat` diagnostics and is not
+size-capped. These logs are printed on startup failure or proxy failure and
+otherwise removed with the temporary directory. When the audit log is enabled,
+Squid writes the persistent JSON Lines log directly (no Python helper or FIFO).
+The persistent audit log is rotated at session startup, not by size.
 
-A `SIGKILL` cannot be trapped, so it may leave host-side `tinyproxy`/`socat`
-processes, an audit logging helper when enabled, and a stale
-`harness-jail-proxy.*` directory behind (under `${XDG_RUNTIME_DIR:-/tmp}`).
-Remove them manually if needed:
+A `SIGKILL` cannot be trapped, so it may leave host-side `squid`/`socat`
+processes and a stale `harness-jail-proxy.*` directory behind (under
+`${XDG_RUNTIME_DIR:-/tmp}`). Remove them manually if needed:
 
 ```bash
-pkill -u "$USER" -x tinyproxy
+pkill -u "$USER" -x squid
 pkill -u "$USER" -x socat
-pkill -u "$USER" -f harness-jail-audit-log
 rm -rf "${XDG_RUNTIME_DIR:-/tmp}"/harness-jail-proxy.*
 ```
 

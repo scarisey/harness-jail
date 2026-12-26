@@ -63,17 +63,18 @@ in {
         Allowlist of hostname glob patterns. Requires `enableNetwork = true`.
         Empty disables filtering.
 
-        Patterns match the hostname only (not scheme, path, query, or port).
-        Matching is case-sensitive (libc `fnmatch`), so write patterns in
-        lowercase; clients that send a mixed-case host are denied. Supported
+        Squid normalizes destination hostnames to lowercase before matching, so
+        write patterns in lowercase; a client that sends a mixed-case host still
+        matches the lowercase pattern. Patterns are translated to anchored
+        regular expressions and matched against the whole hostname. Supported
         glob syntax: `*`, `?`, `[abc]`, and `[!abc]`. `*.example.com` matches
         subdomains but not `example.com` itself; list both when needed.
         Patterns are limited to `A-Za-z0-9._-*?[]!` and 255 bytes; use punycode
         for internationalized names.
 
-        The filter matches the name the client sends, not the resolved address,
-        and a trailing dot is significant. Use the same spelling as the client
-        (normally lowercase without a trailing dot).
+        The filter matches the name the client sends, not the resolved address.
+        Use the same spelling as the client (normally lowercase without a
+        trailing dot).
 
         The host-side proxy listens on a private loopback address without
         authentication. On a shared host, other local users can use it to reach
@@ -96,8 +97,8 @@ in {
       default = defaults.networkFilter.connectPorts;
       description = ''
         Destination ports allowed for HTTP `CONNECT` requests (HTTPS). A
-        non-empty list is required; tinyproxy treats an empty list as "all
-        ports allowed", so filtering refuses to start with one.
+        non-empty list is required; an empty list would allow every `CONNECT`
+        port, so filtering refuses to start with one.
 
         This also bounds what an application can tunnel over `CONNECT` to an
         allowlisted host. Plain HTTP proxying is not affected by this list.
@@ -112,24 +113,17 @@ in {
         Absolute host path to an opt-in JSON Lines audit log of network
         requests. `null` disables the log.
 
-        Requires non-empty `networkFilter.patterns` so that requests pass
-        through the filtering proxy. The parent directory must already exist.
-        Entries record `scheme://host:port`, the allow/deny decision, and a
-        denial reason, never URL paths, queries, headers, or credentials.
-        The log is appended across sessions, rotated by size, and masked from
-        the sandbox when its path is visible inside it.
+        Requires `enableNetwork = true` and non-empty
+        `networkFilter.patterns` so that requests pass through the filtering
+        proxy. The parent directory must already exist; the path must be
+        absolute and contain no whitespace. Hardlinks to the log from other
+        host paths are not detected; treat the host filesystem as trusted. Entries record
+        `scheme://host:port`, the allow/deny decision, and a denial reason
+        (`-` when allowed), never URL paths, queries, headers, or credentials.
+        The log is managed and rotated by Squid, and masked from the sandbox
+        when its path is visible inside it.
       '';
       example = "/var/log/harness-jail/audit.jsonl";
-    };
-
-    networkFilter.logMaxBytes = mkOption {
-      type = types.int;
-      default = defaults.networkFilter.logMaxBytes;
-      defaultText = literalExpression "1048576";
-      description = ''
-        Maximum size of the active audit log before rotation. Validated when
-        `logFile` is set.
-      '';
     };
 
     networkFilter.logMaxFiles = mkOption {
@@ -137,9 +131,11 @@ in {
       default = defaults.networkFilter.logMaxFiles;
       defaultText = literalExpression "5";
       description = ''
-        Number of rotated audit log generations to keep, named
-        `<logFile>.1` through `<logFile>.N`. `0` keeps no rotated files.
-        Validated when `logFile` is set.
+        Number of rotated audit log generations Squid keeps, named
+        `<logFile>.0` through `<logFile>.(N-1)`. `0` keeps only the active
+        file and removes existing rotated generations at startup. The active
+        file is rotated at the start of a session when non-empty. Validated
+        when `logFile` is set.
       '';
     };
 

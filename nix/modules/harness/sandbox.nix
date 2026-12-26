@@ -93,9 +93,14 @@ in {
     # read, tamper with, or delete them. These paths only need masking when
     # they fall under a host directory visible inside the sandbox.
     normalizeRoot = root:
-      if root == "/"
+      if root == "/" || root == ""
       then "/"
-      else removeSuffix "/" root;
+      else let
+        stripped = lib.removeSuffix "/" root;
+      in
+        if stripped == root
+        then root
+        else normalizeRoot stripped;
     isUnderRoot = root: path: let
       normalized = normalizeRoot root;
     in
@@ -211,6 +216,37 @@ in {
       ''}
       bwrap_args+=(${escapeShellArgs suffixArgs})
       bwrap_args+=(${escapeShellArgs maskArgs})
+      ${optionalString (proxy.loggingEnabled && allowRuntimeReadWritePaths) ''
+        # Runtime read-write roots are only known at invocation time. Mask the
+        # audit log paths that fall under any of them after the runtime binds
+        # and static masks have been added, avoiding duplicate bind mounts for
+        # paths already masked statically.
+        runtime_mask_empty=${escapeShellArg (toString pkgs.emptyFile)}
+        static_mask_paths=(${escapeShellArgs logMaskPaths})
+        for runtime_root in "''${runtime_rw_array[@]}"; do
+          [ -n "$runtime_root" ] || continue
+          if [ "$runtime_root" != "/" ]; then
+            while [ "''${runtime_root%/}" != "$runtime_root" ]; do
+              runtime_root="''${runtime_root%/}"
+            done
+          fi
+          [ -n "$runtime_root" ] || runtime_root="/"
+          for log_path in ${escapeShellArgs proxy.logPaths}; do
+            if [ "$runtime_root" = "/" ] || [ "$log_path" = "$runtime_root" ] || [ "''${log_path#"$runtime_root"/}" != "$log_path" ]; then
+              masked_static=0
+              for static_path in "''${static_mask_paths[@]}"; do
+                if [ "$static_path" = "$log_path" ]; then
+                  masked_static=1
+                  break
+                fi
+              done
+              if [ "$masked_static" = 0 ]; then
+                bwrap_args+=(--ro-bind "$runtime_mask_empty" "$log_path")
+              fi
+            fi
+          done
+        done
+      ''}
       ${
         if proxy.enabled
         then ''
@@ -240,15 +276,16 @@ in {
         ${
           if proxy.loggingEnabled
           then ''
-            # Also watch the audit log helper. If it exits while the harness is
+            # Also watch the filtering proxy. If it exits while the harness is
             # still running, audit entries would be lost silently, so stop the
             # harness and fail instead.
             set +e
-            wait -n "$harness_pid" "$HARNESS_JAIL_LOG_HELPER_PID"
-            if ! ${pkgs.coreutils}/bin/kill -0 "$HARNESS_JAIL_LOG_HELPER_PID" 2>/dev/null \
+            wait -n "$harness_pid" "$HARNESS_JAIL_PROXY_PID"
+            if ! ${pkgs.coreutils}/bin/kill -0 "$HARNESS_JAIL_PROXY_PID" 2>/dev/null \
               && ${pkgs.coreutils}/bin/kill -0 "$harness_pid" 2>/dev/null; then
-              echo "harness-jail: audit log helper exited unexpectedly" >&2
-              ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/audit-helper.log" >&2 || true
+              echo "harness-jail: audit proxy exited unexpectedly" >&2
+              ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/cache.log" >&2 || true
+              ${pkgs.coreutils}/bin/cat "$HARNESS_JAIL_PROXY_DIR/squid.log" >&2 || true
               ${pkgs.coreutils}/bin/kill -TERM "$harness_pid" 2>/dev/null || true
               wait "$harness_pid" 2>/dev/null || true
               exit 1
