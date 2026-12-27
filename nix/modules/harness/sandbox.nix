@@ -117,7 +117,6 @@ in rec {
       [
         "--unshare-all"
         "--die-with-parent"
-        "--new-session"
       ]
       ++ flagValue "--dev" "/dev"
       ++ flagValue "--proc" "/proc"
@@ -162,10 +161,21 @@ in rec {
       mkdir -p ${escapeShellArg (toString cfg.homeDir)}
     '';
 
+    # Bash defaults an unexported shell variable TERM=dumb when TERM is
+    # absent, so only forward values actually exported by the caller.
+    hostTerminalCapture = optionalString cfg.clearEnv ''
+      harness_host_term="$(${pkgs.coreutils}/bin/printenv TERM || true)"
+      harness_host_colorterm="$(${pkgs.coreutils}/bin/printenv COLORTERM || true)"
+    '';
+
     # With clearEnv the inner script starts from an empty environment;
-    # otherwise it inherits the host environment.
+    # otherwise it inherits the host environment. Terminal metadata is needed
+    # by TUIs and would otherwise be lost to `env -i`; pass it separately so
+    # the inner script can seed it before environmentFile and explicit
+    # `environment` values take precedence.
     envFlags =
       optionalString cfg.clearEnv " -i"
+      + optionalString cfg.clearEnv " HARNESS_JAIL_HOST_TERM=\"$harness_host_term\" HARNESS_JAIL_HOST_COLORTERM=\"$harness_host_colorterm\""
       + optionalString allowRuntimeReadWritePaths " HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS=\"\${HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS:-}\""
       + optionalString proxy.enabled " HARNESS_JAIL_PROXY_DIR=\"$HARNESS_JAIL_PROXY_DIR\" HARNESS_JAIL_PROXY_PORT=\"$HARNESS_JAIL_PROXY_PORT\"";
 
@@ -188,6 +198,17 @@ in rec {
       # may override them; cfg.environment still takes precedence below.
       export HOME="$sandbox_home"
       export PATH=${escapeShellArg basePath}
+    '';
+    hostTerminalEnv = optionalString cfg.clearEnv ''
+      # Seed terminal metadata from the caller before environmentFile, which
+      # may override it; cfg.environment still takes precedence below.
+      if [ -n "''${HARNESS_JAIL_HOST_TERM:-}" ]; then
+        export TERM="$HARNESS_JAIL_HOST_TERM"
+      fi
+      if [ -n "''${HARNESS_JAIL_HOST_COLORTERM:-}" ]; then
+        export COLORTERM="$HARNESS_JAIL_HOST_COLORTERM"
+      fi
+      unset HARNESS_JAIL_HOST_TERM HARNESS_JAIL_HOST_COLORTERM
     '';
     envFileSource = optionalString (cfg.environmentFile != null) ''
       set -a
@@ -275,6 +296,7 @@ in rec {
       PROXY_ENV_DECL = proxyEnvDecl;
       READONLY_VARS = readonlyVars;
       CLEAR_ENV_HOME = clearEnvHome;
+      HOST_TERMINAL_ENV = hostTerminalEnv;
       ENV_FILE_SOURCE = envFileSource;
       UNSET_CLEAR_ENV = unsetClearEnv;
       PREFIX_ARGS = escapeShellArgs prefixArgs;
@@ -296,6 +318,7 @@ in rec {
     wrapper = pkgs.writeShellScript "bwrap-harness" ''
       set -eo pipefail
       ${homeDirSetup}
+      ${hostTerminalCapture}
       ${optionalString proxy.enabled proxy.cleanupDefinition}
       ${optionalString proxy.enabled "trap proxy_cleanup EXIT INT TERM"}
       ${optionalString proxy.enabled proxy.hostSetup}

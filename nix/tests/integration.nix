@@ -90,6 +90,8 @@ pkgs.testers.nixosTest {
       esac
       command -v curl >/dev/null
       test "$OVERRIDDEN" = "explicit"
+      test "$TERM" = "from-file"
+      test "$COLORTERM" = "from-file-color"
       test "$NO_PROXY" = "localhost,127.0.0.1,::1"
       test ! -s /etc/harness-jail-test.env
 
@@ -190,6 +192,132 @@ pkgs.testers.nixosTest {
       set -eu
       IFS= read -r line
       test "$line" = "harness-stdin"
+    '';
+
+    terminalEnvCheck = pkgs.writeShellScriptBin "harness-jail-terminal-env-check" ''
+      set -eu
+      mode="''${1:-present}"
+      case "$mode" in
+        present)
+          test "''${TERM:-}" = "xterm-harness-test"
+          test "''${COLORTERM:-}" = "truecolor-harness-test"
+          ;;
+        absent)
+          # Bash defaults the non-exported shell variable TERM to "dumb" when
+          # it is unset; inspect the exported environment to verify absence.
+          if env | grep -q '^TERM='; then
+            exit 1
+          fi
+          if env | grep -q '^COLORTERM='; then
+            exit 1
+          fi
+          ;;
+        *)
+          exit 2
+          ;;
+      esac
+      test -z "''${HARNESS_JAIL_HOST_TERM:-}"
+      test -z "''${HARNESS_JAIL_HOST_COLORTERM:-}"
+    '';
+
+    ttySignalCheck = pkgs.writeShellScriptBin "harness-jail-tty-check" ''
+      set -eu
+      test -t 0
+      test -t 1
+      # A controlling terminal is available when the sandbox shares the
+      # caller's session.
+      exec 9</dev/tty
+      winched=0
+      trap 'winched=1' WINCH
+      printf 'ready\n'
+      while [ "$winched" -eq 0 ]; do
+        sleep 0.05 || true
+      done
+      printf 'winched\n'
+    '';
+
+    ptySignalCheck = pkgs.writeScriptBin "harness-jail-pty-check" ''
+      #!${pkgs.python3}/bin/python3
+      import errno
+      import fcntl
+      import os
+      import pty
+      import select
+      import signal
+      import struct
+      import sys
+      import termios
+      import time
+
+      def fail(message, output=b""):
+          sys.stderr.write(message + "\n")
+          if output:
+              sys.stderr.buffer.write(output)
+          sys.exit(1)
+
+      master, slave = pty.openpty()
+      fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+      pid = os.fork()
+      if pid == 0:
+          try:
+              os.close(master)
+              os.setsid()
+              fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+              os.dup2(slave, 0)
+              os.dup2(slave, 1)
+              os.dup2(slave, 2)
+              if slave > 2:
+                  os.close(slave)
+              os.execvp(sys.argv[1], sys.argv[1:])
+          except BaseException:
+              os._exit(127)
+
+      os.close(slave)
+      output = b""
+
+      def read_until(marker, timeout):
+          global output
+          deadline = time.monotonic() + timeout
+          while marker not in output:
+              remaining = deadline - time.monotonic()
+              if remaining <= 0:
+                  return False
+              ready, _, _ = select.select([master], [], [], remaining)
+              if not ready:
+                  return False
+              try:
+                  chunk = os.read(master, 4096)
+              except OSError as exc:
+                  if exc.errno == errno.EIO:
+                      chunk = b""
+                  else:
+                      raise
+              if not chunk:
+                  return False
+              output += chunk
+          return True
+
+      try:
+          if not read_until(b"ready", 15):
+              fail("wrapped command did not become ready", output)
+          fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+          if not read_until(b"winched", 5):
+              fail("wrapped command did not receive SIGWINCH", output)
+          _, status = os.waitpid(pid, 0)
+          if not (os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0):
+              fail(f"wrapped command exited abnormally: {status}", output)
+      except BaseException:
+          try:
+              os.kill(pid, signal.SIGTERM)
+          except ProcessLookupError:
+              pass
+          try:
+              os.waitpid(pid, 0)
+          except ChildProcessError:
+              pass
+          raise
+      finally:
+          os.close(master)
     '';
 
     noNixConfCheck = pkgs.writeShellScriptBin "harness-jail-no-nix-conf-check" ''
@@ -408,8 +536,28 @@ pkgs.testers.nixosTest {
         command = "harness-jail-stdin-check";
       };
 
+    terminalEnvCfg =
+      baseCfg
+      // {
+        package = terminalEnvCheck;
+        command = "harness-jail-terminal-env-check";
+        extraPackages = [pkgs.bashNonInteractive pkgs.coreutils pkgs.gnugrep];
+        homeDir = "/tmp/harness-jail-terminal-env-home";
+      };
+
+    ttySignalCfg =
+      baseCfg
+      // {
+        package = ttySignalCheck;
+        command = "harness-jail-tty-check";
+        extraPackages = [pkgs.bashNonInteractive pkgs.coreutils];
+        homeDir = "/tmp/harness-jail-tty-home";
+      };
+
     filteredWrapper = mkWrapper "harness-jail-filtered" filteredCfg;
     stdinWrapper = mkWrapper "harness-jail-stdin" stdinCfg;
+    terminalEnvWrapper = mkWrapper "harness-jail-terminal-env" terminalEnvCfg;
+    ttySignalWrapper = mkWrapper "harness-jail-pty" ttySignalCfg;
     noNixConfWrapper = mkWrapper "harness-jail-no-nix-conf" noNixConfCfg;
     auditLogWrapper = mkWrapper "harness-jail-audit" auditLogCfg;
     logFailureWrapper = mkWrapper "harness-jail-log-failure" logFailureCfg;
@@ -474,6 +622,9 @@ pkgs.testers.nixosTest {
     environment.systemPackages = [
       filteredWrapper
       stdinWrapper
+      terminalEnvWrapper
+      ttySignalWrapper
+      ptySignalCheck
       noNixConfWrapper
       auditLogWrapper
       logFailureWrapper
@@ -493,6 +644,8 @@ pkgs.testers.nixosTest {
       export PATH="$PATH:/file-bin"
       export HOME="$HOME/from-file"
       export OVERRIDDEN="from-file"
+      export TERM="from-file"
+      export COLORTERM="from-file-color"
       export HTTP_PROXY="http://127.0.0.1:1"
       export http_proxy="http://127.0.0.1:1"
       export NO_PROXY="bad"
@@ -535,6 +688,17 @@ pkgs.testers.nixosTest {
     # Filtering starts the inner command and relay asynchronously; stdin must
     # still reach the wrapped command instead of being replaced by /dev/null.
     machine.succeed("printf 'harness-stdin\\n' | su - alice -c 'harness-jail-stdin'")
+    # clearEnv propagates host TERM/COLORTERM for interactive tools without
+    # leaking the internal bridge variables, and leaves them unset when absent.
+    machine.succeed(
+        "su - alice -c 'TERM=xterm-harness-test COLORTERM=truecolor-harness-test harness-jail-terminal-env'"
+    )
+    machine.succeed(
+        "su - alice -c 'unset TERM COLORTERM; harness-jail-terminal-env absent'"
+    )
+    # Interactive wrappers share the caller's controlling terminal and receive
+    # SIGWINCH; the helper allocates a PTY, sets TIOCSCTTY, and resizes it.
+    machine.succeed("harness-jail-pty-check harness-jail-pty")
     machine.succeed("su - alice -c 'harness-jail-no-nix-conf'")
 
     # The runtime read-write path variable only works for opt-in wrappers and

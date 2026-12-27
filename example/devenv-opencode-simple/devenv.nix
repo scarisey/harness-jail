@@ -16,7 +16,10 @@
     package = pkgs.opencode;
     command = "opencode";
     enableNetwork = true;
-    args = ["--standalone"];
+    networkFilter = {
+      patterns = ["*"];
+      logFile = "/home/sylvain/harness-jail.log";
+    };
     clearEnv = true;
     homeDir = ./.home;
   };

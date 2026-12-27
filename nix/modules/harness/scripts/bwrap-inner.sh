@@ -9,11 +9,18 @@ readonly @READONLY_VARS@
 
 @CLEAR_ENV_HOME@
 
+@HOST_TERMINAL_ENV@
+
 @ENV_FILE_SOURCE@
 
 @UNSET_CLEAR_ENV@
 
 bwrap_args=(@PREFIX_ARGS@)
+# Interactive TUIs need the caller's controlling terminal for SIGWINCH and
+# /dev/tty. Detach non-interactive runs from the terminal instead.
+if [ ! -t 0 ] || [ ! -t 1 ]; then
+  bwrap_args+=(--new-session)
+fi
 @PROXY_RUN_ARGS@
 @RUNTIME_BIND_LOOP@
 @HOME_SETENV@

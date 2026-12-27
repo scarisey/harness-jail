@@ -225,13 +225,16 @@ these variables reach the sandbox:
   `environment`);
 - `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, and `CURL_CA_BUNDLE`, set to the Nix CA
   bundle;
+- `TERM` and `COLORTERM`, copied from the host when set, so terminal UIs keep
+  their terminal metadata;
 - values from `environmentFile`;
 - values from `environment`.
 
-Built-in defaults are applied first, then `environmentFile`, then explicit
-`environment` values. This means an env file can override `HOME`, the CA
-variables, and the base `PATH`, while explicit `environment` values (including
-the module's Nix defaults) still take precedence over both. The wrapper always
+Built-in defaults and host terminal variables are applied first, then
+`environmentFile`, then explicit `environment` values. This means an env file
+can override `HOME`, the CA variables, `TERM`/`COLORTERM`, and the base `PATH`,
+while explicit `environment` values (including the module's Nix defaults) still
+take precedence over both. The wrapper always
 prepends the wrapped package and `extraPackages` to `PATH`, so the command and
 its tools remain runnable.
 
@@ -241,10 +244,11 @@ default `HOME` override.
 `environmentFile` points to a shell-compatible file that is read at runtime and
 is not copied into the Nix store. With `clearEnv = true`, it is sourced in an
 intermediate shell where `HOME` is initialized to `homeDir` and `PATH` contains
-the wrapped package and `extraPackages`. Host environment variables are not
-available while it is sourced. The file can use `$HOME` and `$PATH`, and can
-override both for the sandbox; explicit `environment` values still win. With
-`clearEnv = false`, it sees the inherited host environment.
+the wrapped package and `extraPackages`. When the host has them set, `TERM` and
+`COLORTERM` are seeded before the file is sourced. Other host environment
+variables are not available while it is sourced. The file can use `$HOME` and
+`$PATH`, and can override both for the sandbox; explicit `environment` values
+still win. With `clearEnv = false`, it sees the inherited host environment.
 
 The file is sourced outside the sandbox and then masked at its original path
 inside the sandbox, so the sandboxed process cannot read it even when it lives

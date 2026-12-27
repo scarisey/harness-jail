@@ -207,9 +207,10 @@ in {
       description = ''
         Shell-compatible file of environment variables sourced by the wrapper
         and passed into the sandbox. With `clearEnv = true`, the file is
-        sourced with `HOME` set to `homeDir` and a base `PATH` containing the
-        wrapped package and `extraPackages`; host environment variables are not
-        available. The file may override `HOME` and `PATH`, but explicit
+        sourced with `HOME` set to `homeDir`, a base `PATH` containing the
+        wrapped package and `extraPackages`, and host `TERM`/`COLORTERM` seeded
+        when set; other host environment variables are not available. The file
+        may override `HOME`, `PATH`, `TERM`, and `COLORTERM`, but explicit
         `environment` values still win.
 
         The file is masked inside the sandbox so it cannot be read there, even

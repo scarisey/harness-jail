@@ -87,6 +87,23 @@ in {
     grep -Fq 'runtime_root' "$inner"
     touch $out
   '';
+  harness-terminal-and-env = pkgs.runCommand "harness-terminal-and-env" {} ''
+    inner=$(grep -oE '/nix/store/[^ ]+bwrap-harness-inner' ${runtimeBwrapDefault} | head -n 1)
+    test -n "$inner"
+    # Interactive commands keep the caller's terminal session; only
+    # non-interactive runs get a detached session.
+    ! grep -Fq -- '--new-session --dev' "$inner"
+    grep -Fq 'if [ ! -t 0 ] || [ ! -t 1 ]; then' "$inner"
+    grep -Fq 'bwrap_args+=(--new-session)' "$inner"
+    # Terminal metadata survives env -i and is seeded before environmentFile.
+    grep -Fq 'printenv TERM' ${runtimeBwrapDefault}
+    grep -Fq 'printenv COLORTERM' ${runtimeBwrapDefault}
+    grep -Fq 'HARNESS_JAIL_HOST_TERM="$harness_host_term"' ${runtimeBwrapDefault}
+    grep -Fq 'HARNESS_JAIL_HOST_COLORTERM="$harness_host_colorterm"' ${runtimeBwrapDefault}
+    grep -Fq 'export TERM="$HARNESS_JAIL_HOST_TERM"' "$inner"
+    grep -Fq 'export COLORTERM="$HARNESS_JAIL_HOST_COLORTERM"' "$inner"
+    touch $out
+  '';
   harness-runtime-read-write-paths = pkgs.runCommand "harness-runtime-read-write-paths" {} ''
     # Only opt-in wrappers receive the runtime read-write path variable and
     # emit the mount loop. Default wrappers ignore an inherited value.
