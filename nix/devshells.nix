@@ -51,6 +51,8 @@ in
         pkgs.jq
         pkgs.nix
         pkgs.opencode
+        pkgs.openspec
+        (pkgs.python3.withPackages (ps: [ps.mkdocs ps.mkdocs-material]))
         (pkgs.writeShellScriptBin "harness" ''
           HARNESS_JAIL_RUNTIME_READ_WRITE_PATHS="$PWD" exec ${bwrapCommand} "$@"
         '')

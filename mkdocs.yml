@@ -1,0 +1,60 @@
+site_name: harness-jail
+site_url: https://scarisey.github.io/harness-jail/
+repo_url: https://github.com/scarisey/harness-jail
+repo_name: scarisey/harness-jail
+edit_uri: edit/main/docs/
+docs_dir: docs
+strict: true
+
+theme:
+  name: material
+  language: en
+  font: false
+  features:
+    - content.action.edit
+    - content.action.view
+    - content.code.copy
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - search.suggest
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Installation: getting-started/installation.md
+      - Copier template: getting-started/copier.md
+      - Examples: getting-started/examples.md
+  - Concepts:
+      - Sandbox: concepts/sandbox.md
+      - Network filtering: concepts/network-filter.md
+      - Devshell inside the sandbox: concepts/devenv-shell.md
+  - Guides:
+      - Recipes: guides/recipes.md
+  - Reference:
+      - Module options: reference/options.md
+      - Packages and overlay: reference/packages.md
+  - Troubleshooting: troubleshooting.md
+  - Development: development.md
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
